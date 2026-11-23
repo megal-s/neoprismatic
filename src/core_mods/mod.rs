@@ -1,0 +1,104 @@
+use crate::{backend::{identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::{HardcodedModEntry, HardcodedModLookupKey}}}, core_mods::chunks::CORE_CHUNKS_DETAILS};
+
+use bevy_app::App as BevyApp;
+
+pub mod chunks;
+
+/// Current version of the modding api.
+pub const CURRENT_API_VER: SemVer = SemVer::V0;
+/// Source used for official/hardcoded mods.
+pub const SOURCE: &'static str = "dev.megal";
+/// License used for official/hardcoded mods.
+pub const LICENSE: Option<&'static str> = Some("placeholder/undecided");
+/// Author(s) involved in creating the official/hardcoded mods.
+pub const AUTHORS: Option<&'static str> = Some("Megal");
+/// Credit shared across all official/hardcoded mods.
+pub const CREDIT: Option<&'static str> = None;
+/// Icon filename used used for official/hardcoded mods.
+pub const ICON: Option<&'static str> = Some("icon.png");
+
+pub const MOD_ID_CORE: &'static str = "prismatic_core";
+
+/// All hardcoded mods.
+pub const HARDCODED_MODS: [HardcodedModEntry<'static>; 2] = [
+    CORE_DETAILS,
+    CORE_CHUNKS_DETAILS,
+];
+
+/// Default "vanilla" experience.
+pub const VANILLA_MODS: [HardcodedModLookupKey<'static>; 2] = [
+    CORE_DETAILS.as_hardcoded_lookup_key(),
+    CORE_CHUNKS_DETAILS.as_hardcoded_lookup_key(),
+];
+
+/// Bare minimum mods to still have a playable experience.
+pub const MINIMAL_MODS: [HardcodedModLookupKey<'static>; 2] = [
+    CORE_DETAILS.as_hardcoded_lookup_key(),
+    CORE_CHUNKS_DETAILS.as_hardcoded_lookup_key(),
+];
+
+pub const CORE_DETAILS: HardcodedModEntry = HardcodedModEntry {
+    mod_id: IdStr::try_new_const(MOD_ID_CORE).unwrap(),
+    source_id: SOURCE,
+    // Update this if *any* of the core mods are updated.
+    mod_version: SemVer::V1,
+    api_version: CURRENT_API_VER,
+    license: LICENSE,
+    name: "Prismatic Core",
+    author: AUTHORS,
+    credit: CREDIT,
+    description: Some("Collection of all core prismatic modules for ease of use."),
+    icon: ICON,
+    dependencies: &[
+        CORE_CHUNKS_DETAILS.as_hardcoded_dependency(true),
+    ],
+    location: "prismatic_core",
+};
+
+/// Called before any mods have run `on_load`.
+pub fn on_load_early(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bevy_app: &mut BevyApp) -> anyhow::Result<()> {
+    // Validate source and api version.
+    if loading_mod.entry.source_id != SOURCE {
+        return Err(anyhow::anyhow!("invalid core mod source, expected {SOURCE} but found {}", loading_mod.entry.source_id));
+    }
+    if loading_mod.entry.api_version != CURRENT_API_VER {
+        return Err(anyhow::anyhow!("invalid coremod api version, expected current api version {CURRENT_API_VER} but found {}", loading_mod.entry.api_version));
+    }
+    
+    match loading_mod.entry.lookup_key().mod_id.as_str() {
+        // MOD_ID_CORE => { Ok(()) },
+        _ => Ok(())
+    }
+}
+
+/// Called when this mod is loaded.
+pub fn on_load(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bevy_app: &mut BevyApp) -> anyhow::Result<()> {
+    match loading_mod.entry.lookup_key().mod_id.as_str() {
+        // MOD_ID_CORE => { Ok(()) },
+        _ => Ok(())
+    }
+}
+
+/// Called after all mods have run `on_load`.
+pub fn on_load_late(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bevy_app: &mut BevyApp) -> anyhow::Result<()> {
+    match loading_mod.entry.lookup_key().mod_id.as_str() {
+        // MOD_ID_CORE => { Ok(()) },
+        _ => Ok(())
+    }
+}
+
+/// Called before any mods have run `on_unload`. 
+pub fn pre_unload(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bevy_app: &mut BevyApp) -> anyhow::Result<()> {
+    match loading_mod.entry.lookup_key().mod_id.as_str() {
+        // MOD_ID_CORE => { Ok(()) },
+        _ => Ok(())
+    }
+}
+
+/// Function to handle unloading all core mods.
+pub fn on_unload(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bevy_app: &mut BevyApp) -> anyhow::Result<()> {
+    match loading_mod.entry.lookup_key().mod_id.as_str() {
+        // MOD_ID_CORE => { Ok(()) },
+        _ => Ok(())
+    }
+}

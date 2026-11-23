@@ -1,0 +1,51 @@
+# TODO: bake all the files for the example mod into the game itself so people can create them with a button or something.
+# Also dont have this one be in the mods folder by default.
+
+# Mandatory
+#
+# Id must consist of only 'a-z' (lowercase), '0-9', '-' and '_'.
+mod_id = "example"
+
+# Mandatory
+#
+# Used to uniquely identify your mod in the case that two mods with identical mod id's are indexed/loaded. 
+source_id = "com.myname"
+
+# Mandatory
+#
+# Use SemVer (https://semver.org/) versioning for this value.
+mod_version = "1.0.0"
+
+# Mandatory
+# 
+# Use SemVer (https://semver.org/) versioning for this value.
+# This specifies the MINIMUM version that is backwards compatible.
+api_version = "1.0.0"
+
+# Optional (recommended) 
+# lisence = ""
+
+# Mandatory
+name = "Example Mod"
+
+# Optional
+author = "Your Name Here"
+
+# Optional 
+# credit = ""
+
+# Optional
+# description = ""
+
+# Optional (recommended)
+icon = "example_icon.png"
+
+# Optional
+#
+# Specifies what other mod(s) this mod depends on to run.
+# You may have as many [[dependencies]] fields as you want.
+[[dependencies]]
+required = true
+mod_id = "prismatic_core"
+source_id = "dev.megal"
+mod_version = "1.0.0"

@@ -1,0 +1,28 @@
+[package]
+name = "neoprismatic"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+neoprismatic_proc_macro = { path = "../neoprismatic_proc_macro" }
+
+anyhow = "1.0.104"
+bevy_app = "0.20.1"
+bevy_ecs = { version = "0.20.1", features = ["debug", "multi_threaded"] }
+bevy_tasks = { version = "0.20.1", features = ["multi_threaded"] }
+bevy_time = "0.20.1"
+bitflags = { version = "2.13.2", features = ["bytemuck"] }
+bytemuck = "1.25.2"
+futures-lite = "2.6.1"
+glam = { version = "0.34.3", features = ["bytemuck"] }
+hashbrown = "0.17.1"
+indexmap = "2.14.2"
+offset-allocator = "0.2.0"
+parking_lot = "0.13.0"
+pastey = "0.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+wgpu = "30.0.2"
+winit = "0.30.13"
+toml = "1.2.1"
+serde_with = "3.25.0"
