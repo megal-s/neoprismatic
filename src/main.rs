@@ -1,6 +1,10 @@
 pub mod backend;
 pub mod core_mods;
 
+pub mod axis;
+pub mod bitvec;
+pub mod num_traits;
+
 fn main() {
     match backend::init() {
         Ok(_) => {},

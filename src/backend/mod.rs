@@ -12,6 +12,7 @@ pub mod ecs_input;
 pub mod ecs_render;
 pub mod identifier;
 pub mod prismatic;
+pub mod transform;
 
 pub fn init() -> anyhow::Result<()> {
     let bin_dir = env::current_exe()?;

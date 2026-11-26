@@ -1,7 +1,15 @@
-use crate::{backend::{identifier::IdStr, modloader::{SemVer, entry::HardcodedModEntry}}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, SOURCE}};
+use std::{mem, num::NonZeroU8};
+
+use glam::UVec3;
+use neoprismatic_proc_macro::{Deref, DerefMut};
+
+use crate::{backend::{identifier::IdStr, modloader::{SemVer, entry::HardcodedModEntry}}, bitvec::{BitVec, RunLengthBitVec}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, chunks::{block::BlockEntry, position::{ChunkBlockIndex, ContainedBlockPosition}}}, num_traits::One};
+
+pub mod block;
+pub mod position;
 
 pub const CORE_CHUNKS_DETAILS: HardcodedModEntry = HardcodedModEntry {
-    mod_id: IdStr::try_new_const("prismatic_core_chunks").unwrap(),
+    mod_id: IdStr::try_new_const(MOD_ID_CHUNKS).unwrap(),
     source_id: SOURCE,
     mod_version: SemVer::V1,
     api_version: CURRENT_API_VER,
@@ -12,5 +20,271 @@ pub const CORE_CHUNKS_DETAILS: HardcodedModEntry = HardcodedModEntry {
     description: Some("Adds chunk block functionality to the game."),
     icon: ICON,
     dependencies: &[],
-    location: "prismatic_core_chunks",
+    location: MOD_ID_CHUNKS,
 };
+
+/// Length of a chunk / 1D size.
+pub const LENGTH: usize = 32;
+/// Squared [length](LENGTH) of a chunk / 2D size.
+pub const LENGTH_SQ: usize = LENGTH * LENGTH;
+/// Cubed [length](LENGTH) of a chunk / 3D size.
+pub const LENGTH_CU: usize = LENGTH * LENGTH * LENGTH;
+/// Number of bits needed to represent the [full size](LENGTH_CU) of a chunk.
+pub const LENGTH_CU_BITS: NonZeroU8 = NonZeroU8::new((usize::BITS - LENGTH_CU.leading_zeros()) as u8).unwrap();
+
+/// [length](LENGTH) of a chunk + 2.
+pub const PADDED_LENGTH: usize = LENGTH + 2;
+/// Squared [padded length](PADDED_LENGTH).
+pub const PADDED_LENGTH_SQ: usize = PADDED_LENGTH * PADDED_LENGTH;
+
+/// 3D volume of blocks.
+#[derive(Debug)]
+pub struct Chunk {
+    /// Contents of this chunk.
+    pub contents: ChunkContents<BlockEntry>,
+}
+
+/// Defines the contents of a chunk.
+#[derive(Clone, Debug)]
+pub struct ChunkContents<T> {
+    /// Palette of blocks used within the chunk.
+    pub palette: Vec<T>,
+    /// Defines where in the chunk each palette entry is used.
+    volume: RunLengthBitVec,
+    /// Summed run lengths of `volume`.
+    /// 
+    /// This must be up to date with `volume` when calling logical [`RunLengthBitVec`] methods such as [`set_join_logical`](RunLengthBitVec::set_join_logical).
+    volume_sums: BitVec,
+}
+
+impl<T> ChunkContents<T> {
+    /// Creates a new set of chunk contents filled with the given block.
+    pub fn filled(entry: T) -> Self {
+        let mut volume = RunLengthBitVec::new_sized(LENGTH_CU_BITS, NonZeroU8::ONE, 1);
+        volume.set_join(0, LENGTH_CU as u64, 0);
+        let mut volume_sums = BitVec::new_sized(LENGTH_CU_BITS, 1);
+        volume_sums.set(0, LENGTH_CU as u64);
+
+        Self {
+            palette: vec![entry],
+            volume,
+            volume_sums,
+        }
+    }
+    
+    /// Returns a reference to the held block volume.
+    pub fn get_volume(&self) -> &RunLengthBitVec {
+        &self.volume
+    }
+
+    /// Returns a reference to the held block volume's summed run lengths.
+    pub fn get_volume_sums(&self) -> &BitVec {
+        &self.volume_sums
+    }
+
+    /// Returns a mutable reference to the held block volume.
+    /// 
+    /// # Safety
+    /// 
+    /// You must ensure [`volume_sums`](Self::volume_sums) is kept up to date with this before it is used for any logical [`RunLengthBitVec`] methods such as [`set_join_logical`](RunLengthBitVec::set_join_logical).
+    pub unsafe fn get_volume_mut(&mut self) -> &mut RunLengthBitVec {
+        &mut self.volume
+    }
+
+    /// Returns a mutable reference to the held block volume's summed run lengths.
+    /// 
+    /// # Safety
+    /// 
+    /// You must ensure this is up to date with [`volume`](Self::volume) before calling any logical [`RunLengthBitVec`] methods such as [`set_join_logical`](RunLengthBitVec::set_join_logical) using this.
+    pub unsafe fn get_volume_sums_mut(&mut self) -> &mut BitVec {
+        &mut self.volume_sums
+    }
+
+    /// Returns mutable references to all fields within the struct.
+    /// 
+    /// # Safety
+    /// 
+    /// You must ensure [`volume_sums`](Self::volume_sums) is kept up to date with [`volume`](Self::volume) before it is used for any logical [`RunLengthBitVec`] methods such as [`set_join_logical`](RunLengthBitVec::set_join_logical).
+    pub unsafe fn access_mut(&mut self) -> ChunkContentsAccessMut<'_, T> {
+        let Self {
+            palette,
+            volume,
+            volume_sums,
+        } = self;
+        ChunkContentsAccessMut { 
+            palette, 
+            volume, 
+            volume_sums, 
+        }
+    }
+
+    /// Returns the palette entry associated with the given block palette index, if any.
+    pub fn get_palette_entry(&self, index: BlockPaletteIndex) -> Option<&T> {
+        self.palette.get(index.0)
+    }
+
+    /// Returns the [palette index](BlockPaletteIndex) of the block at `position`.
+    pub fn get_block(&self, position: ContainedBlockPosition) -> BlockPaletteIndex {
+        (self.volume.get_value_logical(&self.volume_sums, ChunkBlockIndex::from(position).get()) as usize).into()
+    }
+
+    /// Returns the [palette index strips](BlockPaletteIndexStrip) of the blocks between `from` and `to` (inclusive).
+    pub fn get_blocks(&self, from: ContainedBlockPosition, mut to: ContainedBlockPosition) -> Vec<BlockPaletteIndexStrip> {
+        let len = Self::flatten_area(from, &mut to);
+        if len == LENGTH_CU as u32 {
+            // We're reading the entire chunk, we should instead be calling `get_blocks_all`.
+            return self.get_blocks_all();
+        }
+
+        let mut strips = Vec::new();
+        for z in from.z..=to.z {
+            for y in from.y..=to.y {
+                let chunk_block_index = ChunkBlockIndex::from(UVec3::new(from.x, y, z)).get();
+                let (regular_index, remaining_run) = self.volume.get_remaining_with_index_logical(&self.volume_sums, chunk_block_index);
+                
+                // Get first strip.
+                let strip_length = remaining_run.min(len as u64);
+                strips.push(BlockPaletteIndexStrip { 
+                    palette_index: (self.volume.get_value(regular_index) as usize).into(), 
+                    strip_index: chunk_block_index,
+                    strip_length: strip_length, 
+                });
+
+                // If we have any length remaining get adjacent strips.
+                let mut remaining_len = len as u64 - strip_length;
+                let mut regular_index = regular_index;
+                let mut strip_index = chunk_block_index + remaining_run;
+                while remaining_len > 0 {
+                    regular_index += 1;
+
+                    let (run_length, palette_index) = self.volume.get_split(regular_index);
+                    let strip_length = run_length.min(remaining_len);
+                    strips.push(BlockPaletteIndexStrip {
+                        palette_index: (palette_index as usize).into(),
+                        strip_index,
+                        strip_length,
+                    });
+
+                    remaining_len -= strip_length;
+                    strip_index += run_length;
+                }
+            }
+        }
+        strips
+    }
+
+    /// Returns the [palette index strips](BlockPaletteIndexStrip) of all blocks.
+    pub fn get_blocks_all(&self) -> Vec<BlockPaletteIndexStrip> {
+        let mut strips = Vec::with_capacity(self.volume.count());
+        let mut sum = 0;
+        for i in 0..self.volume.count() {
+            let (run_length, palette_index) = self.volume.get_split(i);
+            strips.push(BlockPaletteIndexStrip {
+                palette_index: (palette_index as usize).into(),
+                strip_index: run_length,
+                strip_length: sum,
+            });
+            sum += run_length;
+        }
+        strips
+    }
+
+    /// Pushes a new entry into the palette.
+    pub fn push_palette_entry(&mut self, value: T) {
+        self.palette.push(value);
+    }
+
+    /// Sets the value of the palette entry at the given block palette index, if not out of bounds.
+    /// 
+    /// Returns `Ok` with the previous value if in bounds, and `Err` with the given value if out of bounds.
+    pub fn set_palette_entry(&mut self, index: BlockPaletteIndex, value: T) -> Result<T, T> {
+        match self.palette.get_mut(index.0) {
+            Some(existing) => Ok(mem::replace(existing, value)),
+            None => Err(value),
+        }
+    }
+
+    /// Sets the block at `position` to the given palette index.
+    pub fn set_block(&mut self, position: ContainedBlockPosition, palette_index: BlockPaletteIndex) {
+        self.volume.set_join_logical(&mut self.volume_sums, ChunkBlockIndex::from(position).into(), 1, palette_index.0 as u64);
+    }
+
+    /// Sets the blocks between `from` and `to` (inclusive) to the given palette index.
+    pub fn fill_blocks(&mut self, from: ContainedBlockPosition, mut to: ContainedBlockPosition, palette_index: BlockPaletteIndex) {
+        let len = Self::flatten_area(from, &mut to);
+        if len == LENGTH_CU as u32 {
+            // We're replacing the entire chunk, we should instead be calling `fill_blocks_all`.
+            self.fill_blocks_all(palette_index);
+            return;
+        }
+
+        for z in from.z..=to.z {
+            for y in from.y..=to.y {
+                let chunk_block_index = ChunkBlockIndex::from(UVec3::new(from.x, y, z)).get();
+                self.volume.set_join_logical(&mut self.volume_sums, chunk_block_index, len as u64, palette_index.0 as u64);
+            }
+        }
+    }
+
+    /// Sets all blocks to the given palette index.
+    pub fn fill_blocks_all(&mut self, palette_index: BlockPaletteIndex) {
+        self.volume = RunLengthBitVec::new_sized(LENGTH_CU_BITS, self.volume.value_bits(), 1);
+        self.volume.set_join(0, LENGTH_CU as u64, palette_index.0 as u64);
+        self.volume_sums = BitVec::new_sized(LENGTH_CU_BITS, 1);
+        self.volume_sums.set(0, LENGTH_CU as u64);
+    }
+
+    /// Flattens an area down to a 1D length so that we may take advantage of the fact our data is run length encoded.
+    pub fn flatten_area(from: ContainedBlockPosition, to: &mut ContainedBlockPosition) -> u32 {
+        // Safe as we only ever set vector components to 0.
+        let to = unsafe { to.get_mut() };
+
+        let x_len = to.x - from.x + 1;
+        if x_len != LENGTH as u32 {
+            return x_len;
+        }
+        
+        to.y = 0;
+        let y_len = to.y - from.y + 1;
+        if y_len != LENGTH as u32 {
+            return x_len + y_len * LENGTH as u32;
+        }
+
+        to.z = 0;
+        x_len + y_len * LENGTH as u32 + (to.z - from.z + 1) * LENGTH_SQ as u32
+    }
+}
+
+/// Mutable access into a [`ChunkContents`].
+pub struct ChunkContentsAccessMut<'a, T> {
+    pub palette: &'a mut Vec<T>,
+    pub volume: &'a mut RunLengthBitVec,
+    pub volume_sums: &'a mut BitVec,
+}
+/// Index of a block within [`ChunkContents::palette`].
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Debug, Deref, DerefMut)]
+pub struct BlockPaletteIndex(pub usize);
+
+impl From<usize> for BlockPaletteIndex {
+    fn from(value: usize) -> Self {
+        Self(value)
+    }
+}
+
+impl From<BlockPaletteIndex> for usize {
+    fn from(value: BlockPaletteIndex) -> Self {
+        value.0
+    }
+}
+
+/// Strip of [`BlockPaletteIndex`]'s directly next to eachother.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub struct BlockPaletteIndexStrip {
+    /// The palette index this strip is comprised of.
+    pub palette_index: BlockPaletteIndex,
+    /// The index at which this strip starts.
+    pub strip_index: u64,
+    /// The length of this strip.
+    pub strip_length: u64,
+}

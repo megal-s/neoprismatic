@@ -8,6 +8,7 @@ pub mod chunks;
 pub const CURRENT_API_VER: SemVer = SemVer::V0;
 /// Source used for official/hardcoded mods.
 pub const SOURCE: &'static str = "dev.megal";
+// TODO: decide on a default license
 /// License used for official/hardcoded mods.
 pub const LICENSE: Option<&'static str> = Some("placeholder/undecided");
 /// Author(s) involved in creating the official/hardcoded mods.
@@ -18,6 +19,7 @@ pub const CREDIT: Option<&'static str> = None;
 pub const ICON: Option<&'static str> = Some("icon.png");
 
 pub const MOD_ID_CORE: &'static str = "prismatic_core";
+pub const MOD_ID_CHUNKS: &'static str = "prismatic_core_chunks";
 
 /// All hardcoded mods.
 pub const HARDCODED_MODS: [HardcodedModEntry<'static>; 2] = [
@@ -52,7 +54,7 @@ pub const CORE_DETAILS: HardcodedModEntry = HardcodedModEntry {
     dependencies: &[
         CORE_CHUNKS_DETAILS.as_hardcoded_dependency(true),
     ],
-    location: "prismatic_core",
+    location: MOD_ID_CORE,
 };
 
 /// Called before any mods have run `on_load`.
