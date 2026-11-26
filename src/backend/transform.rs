@@ -1,0 +1,151 @@
+//! Types and systems used to represent 3D transformations.
+
+use bevy_ecs::{change_detection::DetectChanges, component::Component, entity::Entity, query::{Changed, Or, With, Without}, system::{Populated, Query}, world::{Mut, Ref}};
+use glam::{Affine3A, Quat, Vec3};
+use neoprismatic_proc_macro::{Deref, DerefMut};
+
+/// 3D transformation component.
+#[derive(Component, Clone, Copy, PartialEq, Default, Debug)]
+pub struct Transform {
+    pub translation: Vec3,
+    pub rotation: Quat,
+}
+
+impl Transform {
+    /// Creates a new transform.
+    pub fn new(translation: Vec3, rotation: Quat) -> Self {
+        Self {
+            translation,
+            rotation,
+        }
+    }
+
+    /// Creates a new transform with the given translation.
+    pub fn new_from_translation(translation: Vec3) -> Self {
+        Self { translation, ..Default::default() }
+    }
+
+    /// Creates a new transform with the given rotation.
+    pub fn new_from_rotation(rotation: Quat) -> Self {
+        Self { rotation, ..Default::default() }
+    }
+
+    /// Returns this with the given translation.
+    pub fn with_translation(self, translation: Vec3) -> Self {
+        Self { translation, ..self }
+    }
+
+    /// Returns this with the given rotation.
+    pub fn with_rotation(self, rotation: Quat) -> Self {
+        Self { rotation, ..self }
+    }
+
+    /// Converts this into an affine transform.
+    pub fn into_affine(self) -> AffineTransform {
+        AffineTransform(Affine3A::from_rotation_translation(self.rotation, self.translation))
+    }
+}
+
+impl From<AffineTransform> for Transform {
+    fn from(value: AffineTransform) -> Self {
+        value.into_transform()
+    }
+}
+
+/// 3D affine transformation component.
+#[derive(Component, Clone, Copy, PartialEq, Default, Debug, Deref, DerefMut)]
+pub struct AffineTransform(pub Affine3A);
+
+impl AffineTransform {
+    /// Extracts `translation`, `rotation` and `scale` from this to create a standard transform.
+    pub fn into_transform(self) -> Transform {
+        let (_, r, t) = self.to_scale_rotation_translation();
+        Transform { translation: t, rotation: r }
+    }
+}
+
+impl From<Transform> for AffineTransform {
+    fn from(value: Transform) -> Self {
+        value.into_affine()
+    }
+}
+
+/// Marker component that indicates an entity should have it's [`AffineTransform`] recomputed when it's [`Transform`] changes.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[require(Transform, AffineTransform)]
+pub struct ComputeAffineTransformOnChange;
+
+/// Entities which are copying this' translation.
+#[derive(Component, Clone, PartialEq, Eq, Default, Debug, Deref)]
+#[relationship_target(relationship = TranslationAttachment)]
+pub struct TranslationAttachments(Vec<Entity>);
+
+/// Causes this' [`Transform`] to copy the target entity's translation.
+#[derive(Component, Clone, PartialEq, Debug, Deref)]
+#[require(Transform, TranslationAttachmentOffset)]
+#[relationship(relationship_target = TranslationAttachments)]
+pub struct TranslationAttachment(pub Entity);
+
+/// The offset applied when [`TranslationAttachment`] copies a translation.
+#[derive(Component, Clone, Copy, PartialEq, Default, Debug, Deref)]
+pub struct TranslationAttachmentOffset(Vec3);
+
+// TODO: both of these systems need to be added to PostUpdate.
+
+/// Moves entities with [`TranslationAttachment`]s to their targets.
+#[expect(clippy::type_complexity)]
+pub fn apply_translation_attachments(
+    roots: Populated<&TranslationAttachments, Without<TranslationAttachment>>,
+    nodes: Query<(Option<&TranslationAttachments>, Ref<TranslationAttachment>, Ref<TranslationAttachmentOffset>)>,
+    mut transforms: Query<Mut<Transform>, Or<(With<TranslationAttachment>, With<TranslationAttachments>)>>,
+) {
+    roots.into_iter().for_each(|root| {
+        let mut queue = (**root).clone();
+        let mut next = queue.pop();
+
+        while let Some(node) = next {
+            let Ok((maybe_attachments, parent, offset)) = nodes.get(node) else {
+                next = queue.pop();
+                continue;
+            };
+
+            let (parent_translation, parent_transform_changed) = match transforms.get(**parent) {
+                Ok(transform) => (transform.translation, transform.is_changed()),
+                Err(err) => {
+                    eprintln!("TranslationAttachment on {node} failed to get transform of parent with entity {} due to error: {err}", **parent);
+                    if let Some(attachments) = maybe_attachments {
+                        queue.extend((**attachments).clone());
+                    }
+
+                    next = queue.pop();
+                    continue;
+                },
+            };
+
+            if parent_transform_changed || parent.is_changed() || offset.is_changed() {
+                match transforms.get_mut(node) {
+                    Ok(mut transform) => {
+                        transform.translation = parent_translation + **offset;
+                    },
+                    Err(err) => {
+                        eprintln!("TranslationAttachment on {node} failed to get transform of owning entity due to error: {err}");
+                    },
+                }
+            }
+
+            if let Some(attachments) = maybe_attachments {
+                queue.extend((**attachments).clone());
+            }
+
+            next = queue.pop();
+        }
+    });
+}
+
+/// Computes [`AffineTransform`]s for all entities with changed [`Transform`] components.
+/// 
+/// Entities must also have a [`ComputeAffineTransformOnChange`] component for this to apply.
+#[expect(clippy::type_complexity)]
+pub fn compute_transform_affines(mut transforms: Populated<(&Transform, &mut AffineTransform), (With<ComputeAffineTransformOnChange>, Changed<Transform>)>) {
+    transforms.par_iter_mut().for_each(|(transform, mut affine_transform)| *affine_transform = transform.into_affine());
+}
