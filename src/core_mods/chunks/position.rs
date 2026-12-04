@@ -326,6 +326,8 @@ impl From<ChunkBlockIndex> for ContainedBlockPosition {
 }
 
 /// Index of a block within a chunk.
+/// 
+/// This is functionally a packed [`ContainedBlockPosition`], though stored in `XZY` order.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Debug, Deref)]
 pub struct ChunkBlockIndex(u64);
@@ -334,7 +336,7 @@ impl ChunkBlockIndex {
     /// Maximum index this can hold (exclusive).
     /// 
     /// Also see [`LENGTH_CU`].
-    const MAX_INDEX: u64 = LENGTH_CU as u64;
+    pub const MAX_INDEX: u64 = LENGTH_CU as u64;
 
     /// Number of bits needed for each vector component of the index.
     pub const COMPONENT_BITS: u64 = (usize::BITS - (Self::MAX_INDEX - 1).leading_zeros()) as u64;
@@ -381,12 +383,12 @@ impl ChunkBlockIndex {
 
     /// Returns the y vector component packed into this index.
     pub fn get_y(self) -> u32 {
-        ((self.0 >> Self::COMPONENT_BITS) & Self::COMPONENT_MASK) as u32
+        ((self.0 >> Self::COMPONENT_BITS * 2) & Self::COMPONENT_MASK) as u32
     }
 
     /// Returns the z vector component packed into this index.
     pub fn get_z(self) -> u32 {
-        ((self.0 >> Self::COMPONENT_BITS * 2) & Self::COMPONENT_MASK) as u32
+        ((self.0 >> Self::COMPONENT_BITS) & Self::COMPONENT_MASK) as u32
     }
 
     /// Converts a [`ContainedBlockPosition`] vector x component into a packed [`ChunkBlockIndex`] vector component.
@@ -396,12 +398,12 @@ impl ChunkBlockIndex {
 
     /// Converts a [`ContainedBlockPosition`] vector y component into a packed [`ChunkBlockIndex`] vector component.
     pub fn component_from_contained_block_component_y(y: u32) -> u64 {
-        (y as u64 & Self::COMPONENT_MASK) * (LENGTH as u64)
+        (y as u64 & Self::COMPONENT_MASK) * (LENGTH_SQ as u64)
     }
     
     /// Converts a [`ContainedBlockPosition`] vector z component into a packed [`ChunkBlockIndex`] vector component.
     pub fn component_from_contained_block_component_z(z: u32) -> u64 {
-        (z as u64 & Self::COMPONENT_MASK) * (LENGTH_SQ as u64)
+        (z as u64 & Self::COMPONENT_MASK) * (LENGTH as u64)
     }
 }
 
