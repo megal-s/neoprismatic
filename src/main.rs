@@ -3,6 +3,7 @@ pub mod core_mods;
 
 pub mod axis;
 pub mod bitvec;
+pub mod eq_float;
 pub mod num_traits;
 
 fn main() {
