@@ -7,6 +7,7 @@ use crate::{backend::{identifier::IdStr, modloader::{SemVer, entry::HardcodedMod
 
 pub mod block;
 pub mod position;
+pub mod render;
 
 pub const CORE_CHUNKS_DETAILS: HardcodedModEntry = HardcodedModEntry {
     mod_id: IdStr::try_new_const(MOD_ID_CHUNKS).unwrap(),
@@ -125,7 +126,12 @@ impl<T> ChunkContents<T> {
 
     /// Returns the [palette index](BlockPaletteIndex) of the block at `position`.
     pub fn get_block(&self, position: ContainedBlockPosition) -> BlockPaletteIndex {
-        (self.volume.get_value_logical(&self.volume_sums, ChunkBlockIndex::from(position).get()) as usize).into()
+        self.get_block_at(ChunkBlockIndex::from(position))
+    }
+
+    /// Returns the [palette index](BlockPaletteIndex) of the block at `block index`.
+    pub fn get_block_at(&self, block_index: ChunkBlockIndex) -> BlockPaletteIndex {
+        (self.volume.get_value_logical(&self.volume_sums, block_index.get()) as usize).into()
     }
 
     /// Returns the [palette index strips](BlockPaletteIndexStrip) of the blocks between `from` and `to` (inclusive).
@@ -137,8 +143,8 @@ impl<T> ChunkContents<T> {
         }
 
         let mut strips = Vec::new();
-        for z in from.z..=to.z {
-            for y in from.y..=to.y {
+        for y in from.y..=to.y {
+            for z in from.z..=to.z {
                 let chunk_block_index = ChunkBlockIndex::from(UVec3::new(from.x, y, z)).get();
                 let (regular_index, remaining_run) = self.volume.get_remaining_with_index_logical(&self.volume_sums, chunk_block_index);
                 
@@ -206,7 +212,12 @@ impl<T> ChunkContents<T> {
 
     /// Sets the block at `position` to the given palette index.
     pub fn set_block(&mut self, position: ContainedBlockPosition, palette_index: BlockPaletteIndex) {
-        self.volume.set_join_logical(&mut self.volume_sums, ChunkBlockIndex::from(position).into(), 1, palette_index.0 as u64);
+        self.set_block_at(ChunkBlockIndex::from(position), palette_index);
+    }
+
+    /// Sets the block at `block_index` to the given palette index.
+    pub fn set_block_at(&mut self, block_index: ChunkBlockIndex, palette_index: BlockPaletteIndex) {
+        self.volume.set_join_logical(&mut self.volume_sums, block_index.get(), 1, palette_index.0 as u64);    
     }
 
     /// Sets the blocks between `from` and `to` (inclusive) to the given palette index.
@@ -218,8 +229,8 @@ impl<T> ChunkContents<T> {
             return;
         }
 
-        for z in from.z..=to.z {
-            for y in from.y..=to.y {
+        for y in from.y..=to.y {
+            for z in from.z..=to.z {
                 let chunk_block_index = ChunkBlockIndex::from(UVec3::new(from.x, y, z)).get();
                 self.volume.set_join_logical(&mut self.volume_sums, chunk_block_index, len as u64, palette_index.0 as u64);
             }
@@ -244,14 +255,14 @@ impl<T> ChunkContents<T> {
             return x_len;
         }
         
-        to.y = 0;
-        let y_len = to.y - from.y + 1;
-        if y_len != LENGTH as u32 {
-            return x_len + y_len * LENGTH as u32;
+        to.z = 0;
+        let z_len = to.z - from.z + 1;
+        if z_len != LENGTH as u32 {
+            return x_len + z_len * LENGTH as u32;
         }
 
-        to.z = 0;
-        x_len + y_len * LENGTH as u32 + (to.z - from.z + 1) * LENGTH_SQ as u32
+        to.y = 0;
+        x_len + z_len * LENGTH as u32 + (to.y - from.y + 1) * LENGTH_SQ as u32
     }
 }
 
