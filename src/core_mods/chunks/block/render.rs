@@ -77,8 +77,6 @@ impl BlockModel {
 pub struct BlockModelPart {
     /// What layer to draw this part on.
     pub layer: BlockModelLayer,
-    /// Whether to cull the backface of this part.
-    pub cull_backface: bool,
     /// Index pointing to the quad used for this part within [`BlockQuadStore`].
     pub quad_index: u32,
     /// Index pointing to the uv used for this part within [`BlockUVStore`]. 
@@ -90,11 +88,62 @@ pub struct BlockModelPart {
 pub enum BlockModelLayer {
     /// No transparency, transparent pixels will be ignored.
     #[default]
-    Opaque,
+    Opaque = 0,
+    OpaqueNoBackface = 1,
     /// Binary transparency, transparent pixels are discarded while drawing.
-    Cutout,
+    Cutout = 2,
+    CutoutNoBackface = 3,
     /// Full transparency, transparent pixels are blended with pixels behind them.
-    Transparent,
+    Transparent = 4,
+    TransparentNoBackface = 5,
+}
+
+impl BlockModelLayer {
+    /// Returns true if this layer renders it's backface.
+    pub fn has_backface(self) -> bool {
+        matches!(self, Self::Opaque | Self::Cutout | Self::Transparent)
+    }
+}
+
+impl TryFrom<usize> for BlockModelLayer {
+    type Error = ();
+
+    fn try_from(value: usize) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Opaque),
+            1 => Ok(Self::OpaqueNoBackface),
+            2 => Ok(Self::Cutout),
+            3 => Ok(Self::CutoutNoBackface),
+            4 => Ok(Self::Transparent),
+            5 => Ok(Self::TransparentNoBackface),
+            _ => Err(())
+        }
+    }
+}
+
+bitflags::bitflags! {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Debug)]
+    pub struct BlockModelLayerFlags: u8 {
+        const OPAQUE = 1;
+        const OPAQUE_NO_BACKFACE = 1 << 1;
+        const CUTOUT = 1 << 2;
+        const CUTOUT_NO_BACKFACE = 1 << 3;
+        const TRANSPARENT = 1 << 4;
+        const TRANSPARENT_NO_BACKFACE = 1 << 5;
+    }
+}
+
+impl From<BlockModelLayer> for BlockModelLayerFlags {
+    fn from(value: BlockModelLayer) -> Self {
+        match value {
+            BlockModelLayer::Opaque => Self::OPAQUE,
+            BlockModelLayer::OpaqueNoBackface => Self::OPAQUE_NO_BACKFACE,
+            BlockModelLayer::Cutout => Self::CUTOUT,
+            BlockModelLayer::CutoutNoBackface => Self::CUTOUT_NO_BACKFACE,
+            BlockModelLayer::Transparent => Self::TRANSPARENT,
+            BlockModelLayer::TransparentNoBackface => Self::TRANSPARENT_NO_BACKFACE,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

@@ -1,7 +1,7 @@
 use bitflags::bitflags_match;
 use glam::{U8Vec2, U8Vec3, USizeVec3};
 
-use crate::{axis::{IAxis, IAxisFlags, UAxis, UAxisFlags}, core_mods::chunks::{BlockPaletteIndex, ChunkContents, LENGTH, LENGTH_SQ, PADDED_LENGTH, block::render::{BlockModelLayer, BlockModelLookup, BlockRenderData, SharedBlockModelLookup, SharedBlockQuadStore}, position::{ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}}};
+use crate::{axis::{IAxis, IAxisFlags, UAxis, UAxisFlags}, core_mods::chunks::{ChunkContents, LENGTH, LENGTH_SQ, PADDED_LENGTH, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockModelLookup, BlockRenderData, SharedBlockModelLookup, SharedBlockQuadStore}, position::{ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}}};
 
 pub struct ChunkMeshingContext {
     pub chunks: [Option<ChunkContents<BlockRenderData>>; 3*3*3],
@@ -17,9 +17,11 @@ impl ChunkMeshingContext {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct ChunkMesh {
-    quads: Vec<ChunkMeshQuad>,
+    pub quads: Vec<ChunkMeshQuad>,
+    pub layer_end_indices: [usize; 5],
+    pub layers: BlockModelLayerFlags,
 }
 
 impl ChunkMesh {
@@ -71,8 +73,30 @@ impl ChunkMesh {
 
         // TODO: mesh unaligned faces
 
+        // Quads must be sorted by layer for rendering.
+        quads.sort_by(|a, b| a.layer.cmp(&b.layer));
+        let mut layer_end_indices = [0; _];
+        let mut last = 0;
+        for (i, end_index) in layer_end_indices.iter_mut().enumerate() {
+            last = quads[last..].partition_point(|q| q.layer < BlockModelLayer::try_from(i + 1).unwrap());
+            *end_index = last;
+        }
+
+        let mut layers = BlockModelLayerFlags::empty();
+        if layer_end_indices[0] != 0 {
+            layers |= BlockModelLayer::try_from(0).unwrap().into();
+        }
+        for i in 1..6 {
+            if layer_end_indices[i - 1] >= layer_end_indices[i] {
+                continue;
+            }
+            layers |= BlockModelLayer::try_from(i).unwrap().into();
+        }
+
         Self {
             quads,
+            layer_end_indices,
+            layers,
         }
     }
 
@@ -182,7 +206,6 @@ impl ChunkMesh {
                             quad_size,
                             greedy_mesh_face,
                             part.layer,
-                            part.cull_backface,
                             quad.greedy_mesh_axes,
                             quads,
                         );
@@ -199,14 +222,12 @@ impl ChunkMesh {
         size: U8Vec2,
         face: u8,
         layer: BlockModelLayer,
-        cull_backface: bool,
         greedy_mesh_axes: UAxisFlags,
         quads: &mut Vec<ChunkMeshQuad>,
     ) {
         bitflags_match!(greedy_mesh_axes & (UAxisFlags::X | UAxisFlags::Z), {
             UAxisFlags::X | UAxisFlags::Z => quads.push(ChunkMeshQuad { 
                 layer,
-                cull_backface,
                 quad_index, 
                 uv_index, 
                 translation: ChunkMeshQuad::pack_translation(translation), 
@@ -216,7 +237,6 @@ impl ChunkMesh {
                 for z in 0..=size.y {
                     quads.push(ChunkMeshQuad { 
                         layer,
-                        cull_backface,
                         quad_index, 
                         uv_index, 
                         translation: ChunkMeshQuad::pack_translation(translation.with_z(translation.z + z)), 
@@ -228,7 +248,6 @@ impl ChunkMesh {
                 for x in 0..=size.x {
                     quads.push(ChunkMeshQuad { 
                         layer,
-                        cull_backface,
                         quad_index, 
                         uv_index, 
                         translation: ChunkMeshQuad::pack_translation(translation.with_x(translation.x + x)), 
@@ -241,7 +260,6 @@ impl ChunkMesh {
                     for z in 0..=size.y {
                         quads.push(ChunkMeshQuad { 
                             layer,
-                            cull_backface,
                             quad_index, 
                             uv_index, 
                             translation: ChunkMeshQuad::pack_translation(translation + U8Vec3::new(x, 0, z)), 
@@ -253,7 +271,6 @@ impl ChunkMesh {
         })
     }
 
-    #[expect(unused)]
     pub fn mesh_xz<const IS_X: bool>(
         context: &ChunkMeshingContext,
         contents: &ChunkContents<BlockRenderData>,
@@ -376,7 +393,6 @@ impl ChunkMesh {
                                 quad_size,
                                 greedy_mesh_face,
                                 part.layer,
-                                part.cull_backface,
                                 quad.greedy_mesh_axes,
                                 quads,
                             ),
@@ -387,7 +403,6 @@ impl ChunkMesh {
                                 quad_size,
                                 greedy_mesh_face,
                                 part.layer,
-                                part.cull_backface,
                                 quad.greedy_mesh_axes,
                                 quads,
                             ),
@@ -405,14 +420,12 @@ impl ChunkMesh {
         size: U8Vec2,
         face: u8,
         layer: BlockModelLayer,
-        cull_backface: bool,
         greedy_mesh_axes: UAxisFlags,
         quads: &mut Vec<ChunkMeshQuad>,
     ) {
         bitflags_match!(greedy_mesh_axes & (UAxisFlags::Y | UAxisFlags::Z), {
             UAxisFlags::Y | UAxisFlags::Z => quads.push(ChunkMeshQuad { 
                 layer,
-                cull_backface,
                 quad_index, 
                 uv_index, 
                 translation: ChunkMeshQuad::pack_translation(translation), 
@@ -422,7 +435,6 @@ impl ChunkMesh {
                 for z in 0..size.y {
                     quads.push(ChunkMeshQuad { 
                         layer,
-                        cull_backface,
                         quad_index, 
                         uv_index, 
                         translation: ChunkMeshQuad::pack_translation(translation.with_z(translation.z + z)), 
@@ -434,7 +446,6 @@ impl ChunkMesh {
                 for y in 0..size.x {
                     quads.push(ChunkMeshQuad { 
                         layer,
-                        cull_backface,
                         quad_index, 
                         uv_index, 
                         translation: ChunkMeshQuad::pack_translation(translation.with_y(translation.y + y)), 
@@ -447,7 +458,6 @@ impl ChunkMesh {
                     for z in 0..=size.y {
                         quads.push(ChunkMeshQuad { 
                             layer,
-                            cull_backface,
                             quad_index, 
                             uv_index, 
                             translation: ChunkMeshQuad::pack_translation(translation + U8Vec3::new(0, y, z)), 
@@ -466,14 +476,12 @@ impl ChunkMesh {
         size: U8Vec2,
         face: u8,
         layer: BlockModelLayer,
-        cull_backface: bool,
         greedy_mesh_axes: UAxisFlags,
         quads: &mut Vec<ChunkMeshQuad>,
     ) {
         bitflags_match!(greedy_mesh_axes & (UAxisFlags::X | UAxisFlags::Y), {
             UAxisFlags::X | UAxisFlags::Y => quads.push(ChunkMeshQuad {
                 layer,
-                cull_backface,
                 quad_index, 
                 uv_index, 
                 translation: ChunkMeshQuad::pack_translation(translation), 
@@ -483,7 +491,6 @@ impl ChunkMesh {
                 for y in 0..=size.y {
                     quads.push(ChunkMeshQuad { 
                         layer,
-                        cull_backface,
                         quad_index, 
                         uv_index, 
                         translation: ChunkMeshQuad::pack_translation(translation.with_y(translation.y + y)), 
@@ -495,7 +502,6 @@ impl ChunkMesh {
                 for x in 0..=size.x {
                     quads.push(ChunkMeshQuad { 
                         layer,
-                        cull_backface,
                         quad_index, 
                         uv_index, 
                         translation: ChunkMeshQuad::pack_translation(translation.with_x(translation.x + x)), 
@@ -508,7 +514,6 @@ impl ChunkMesh {
                     for y in 0..=size.y {
                         quads.push(ChunkMeshQuad { 
                             layer,
-                            cull_backface,
                             quad_index, 
                             uv_index, 
                             translation: ChunkMeshQuad::pack_translation(translation + U8Vec3::new(x, y, 0)), 
@@ -587,6 +592,7 @@ impl ChunkMesh {
 
                     // TODO: apply culling to cull masks
                     // TODO: decide whether culling should be block or model specific
+                    // TODO: consider providing some sort of block tags to this render stage
                 }
             }
         }
@@ -636,8 +642,6 @@ impl ChunkMesh {
 pub struct ChunkMeshQuad {
     /// What layer to render this quad to.
     pub layer: BlockModelLayer,
-    /// Whether or not to apply backface culling to this quad.
-    pub cull_backface: bool,
     /// Quad buffer index.
     pub quad_index: u32,
     /// UV buffer index.

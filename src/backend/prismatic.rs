@@ -119,6 +119,7 @@ impl GpuState {
             required_limits: wgpu::Limits {
                 max_bind_groups: adapter_limits.max_bind_groups,
                 max_buffer_size: adapter_limits.max_buffer_size,
+                max_storage_buffer_binding_size: adapter_limits.max_storage_buffer_binding_size,
                 min_uniform_buffer_offset_alignment: adapter_limits.min_uniform_buffer_offset_alignment,
                 min_storage_buffer_offset_alignment: adapter_limits.min_storage_buffer_offset_alignment,
                 ..wgpu::Limits::defaults()
