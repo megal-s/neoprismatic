@@ -7,25 +7,120 @@ use hashbrown::HashMap;
 use neoprismatic_proc_macro::{Deref, DerefMut};
 use wgpu::{util::DeviceExt, wgt::DrawIndexedIndirectArgs};
 
-use crate::{backend::ecs_render::{MainDevice, MainQueue}, core_mods::chunks::{LENGTH_CU, block::render::{BlockModelLayer, BlockModelLayerFlags}, render::build::{ChunkMesh, ChunkMeshQuad}}};
+use crate::{backend::ecs_render::{MainDevice, MainQueue, MainSurfaceConfiguration}, core_mods::chunks::{LENGTH_CU, block::render::{BlockModelLayer, BlockModelLayerFlags}, render::build::{ChunkMesh, ChunkMeshQuad}}};
 
 pub mod build;
 
 // TODO: actually initialize all of this.
 /// Render pipelines used for rendering chunk meshes.
-#[expect(unused)]
 #[derive(Resource)]
 pub struct ChunkRenderPipelines {
-    /// Layout used for [`opaque`](Self::opaque).
-    opaque_layout: wgpu::PipelineLayout,
+    /// Layout used across all pipelines.
+    pub layout: wgpu::PipelineLayout,
     /// Corresponds to [`BlockModelLayer::Opaque`].
-    opaque: wgpu::RenderPipeline,
+    pub opaque: wgpu::RenderPipeline,
     /// Corresponds to [`BlockModelLayer::OpaqueNoBackface`].
-    opaque_backface_culled: wgpu::RenderPipeline,
+    pub opaque_backface_culled: wgpu::RenderPipeline,
     /// Corresponds to [`BlockModelLayer::Transparent`].
-    transparent: wgpu::RenderPipeline,
+    pub transparent: wgpu::RenderPipeline,
     /// Corresponds to [`BlockModelLayer::TransparentNoBackface`].
-    transparent_backface_culled: wgpu::RenderPipeline,
+    pub transparent_backface_culled: wgpu::RenderPipeline,
+}
+
+impl FromWorld for ChunkRenderPipelines {
+    fn from_world(world: &mut World) -> Self {
+        let main_device = world.resource::<MainDevice>();
+        let chunk_bind_group_layouts = world.resource::<ChunkBindGroupLayouts>();
+        let main_surface_texture_format = world.resource::<MainSurfaceConfiguration>().format;
+        
+        let shader = main_device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(include_str!("chunk.wgsl").into()),
+        });
+
+        let layout = main_device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            // TODO: we need bind group layouts for:
+            // - player cameras
+            // - block quad store
+            // - block texture atlas/bindless textures
+            bind_group_layouts: &[
+                None,
+                None,
+                None,
+                Some(&chunk_bind_group_layouts.data),
+                Some(&chunk_bind_group_layouts.quads),
+            ],
+            immediate_size: 0,
+        });
+
+        let mut pipeline_descriptor = wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { 
+                module: &shader, 
+                entry_point: None, 
+                compilation_options: wgpu::PipelineCompilationOptions::default(), 
+                buffers: &[], 
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: None,
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState { 
+                    format: main_surface_texture_format, 
+                    blend: Some(wgpu::BlendState::REPLACE), 
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState { 
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None, 
+                front_face: wgpu::FrontFace::Ccw, 
+                cull_mode: None,
+                unclipped_depth: false, 
+                polygon_mode: wgpu::PolygonMode::Fill, 
+                conservative: false, 
+            }, 
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }), 
+            multisample: wgpu::MultisampleState {
+                count: 1,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            }, 
+            multiview_mask: None, 
+            cache: None, 
+        };
+
+        let opaque = main_device.create_render_pipeline(&pipeline_descriptor);
+        pipeline_descriptor.primitive.cull_mode = Some(wgpu::Face::Back);
+        let opaque_backface_culled = main_device.create_render_pipeline(&pipeline_descriptor);
+
+        pipeline_descriptor.depth_stencil.as_mut().unwrap().depth_write_enabled = Some(false);
+        let transparent_targets = [Some(wgpu::ColorTargetState {
+            format: main_surface_texture_format, 
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING), 
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        pipeline_descriptor.fragment.as_mut().unwrap().targets = &transparent_targets;
+        let transparent_backface_culled = main_device.create_render_pipeline(&pipeline_descriptor);
+        pipeline_descriptor.primitive.cull_mode = None;
+        let transparent = main_device.create_render_pipeline(&pipeline_descriptor);
+
+        Self {
+            layout,
+            opaque,
+            opaque_backface_culled,
+            transparent,
+            transparent_backface_culled,
+        }
+    }
 }
 
 /// Index buffer used for rendering block quads.
@@ -586,7 +681,6 @@ pub fn update_chunk_bind_groups(
     let mut highest_quad_count = 0;
     // Iterate through meshes modified/removed this frame and update each level's `ChunkDrawData`.
     meshes.into_iter().for_each(|(last_frame_meshes, mut draw_data)| {
-        // TODO: we'll need to rebind the actual wgpu::BindGroup in the case we resize/add any buffers.
         let (modified, removed): (Vec<_>, Vec<_>) = last_frame_meshes.0.iter().partition(|(_, mesh)| mesh.is_some());
         for (position, _) in removed {
             draw_data.remove(position);
