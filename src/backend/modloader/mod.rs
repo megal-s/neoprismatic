@@ -223,12 +223,14 @@ impl ModLoader {
             }
         }
 
-        let mut dependency_errors: HashMap<usize, Vec<DependencyError>> = HashMap::new();
+        let mut dependency_errors: HashMap<usize, (ModLookupKey, Vec<DependencyError>)> = HashMap::new();
         for loading_mod in &loading_mods {
             for dependency in loading_mod.entry.dependencies.iter().filter(|d| d.required) {
                 match version_lookup.get(&dependency.versionless_lookup_key()) {
-                    Some(loaded_version) if !loaded_version.any(|v| dependency.mod_version.is_compatible(*v)) => dependency_errors.entry(loading_mod.index).or_default().push(DependencyError::Version(dependency.clone(), loaded_version.clone())),
-                    None => dependency_errors.entry(loading_mod.index).or_default().push(DependencyError::Missing(dependency.clone())),
+                    Some(loaded_version) if !loaded_version.any(|v| dependency.mod_version.is_compatible(*v)) => {
+                        dependency_errors.entry(loading_mod.index).or_insert((loading_mod.entry.lookup_key(), Vec::new())).1.push(DependencyError::Version(dependency.clone(), loaded_version.clone()))
+                    },
+                    None => dependency_errors.entry(loading_mod.index).or_insert((loading_mod.entry.lookup_key(), Vec::new())).1.push(DependencyError::Missing(dependency.clone())),
                     _ => {},
                 }
             }
@@ -257,7 +259,7 @@ impl ModLoader {
         let mut errors = HashMap::new();
         for loading_mod in (0..hardcoded_count).map(|i| context.loading_mods.get(i).unwrap()) {
             if let Err(err) = core_mods::on_load_early(&context, loading_mod, bevy_app) {
-                errors.insert(loading_mod.index, err);
+                errors.insert(loading_mod.index, (loading_mod.entry.lookup_key(), err));
             }
         }
         if !errors.is_empty() {
@@ -267,7 +269,7 @@ impl ModLoader {
 
         for loading_mod in (0..hardcoded_count).map(|i| context.loading_mods.get(i).unwrap()) {
             if let Err(err) = core_mods::on_load(&context, loading_mod, bevy_app) {
-                errors.insert(loading_mod.index, err);
+                errors.insert(loading_mod.index, (loading_mod.entry.lookup_key(), err));
             }
         }
         if !errors.is_empty() {
@@ -277,7 +279,7 @@ impl ModLoader {
 
         for loading_mod in (0..hardcoded_count).map(|i| context.loading_mods.get(i).unwrap()) {
             if let Err(err) = core_mods::on_load_late(&context, loading_mod, bevy_app) {
-                errors.insert(loading_mod.index, err);
+                errors.insert(loading_mod.index, (loading_mod.entry.lookup_key(), err));
             }
         }
         if !errors.is_empty() {
@@ -312,8 +314,8 @@ pub struct LoadingMod {
 #[derive(Debug)]
 pub enum ModLoadError {
     MissingEnabledMod,
-    DependencyErrors(HashMap<usize, Vec<DependencyError>>),
-    InitError(u32, HashMap<usize, anyhow::Error>),
+    DependencyErrors(HashMap<usize, (ModLookupKey, Vec<DependencyError>)>),
+    InitError(u32, HashMap<usize, (ModLookupKey, anyhow::Error)>),
 }
 
 #[derive(Debug)]

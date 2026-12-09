@@ -397,7 +397,10 @@ impl ApplicationHandler<()> for Prismatic {
                                 match errors.is_empty() {
                                     true => match missing.is_empty() {
                                         true => {
-                                            println!("[Prismatic] Finished reading enabled mods; 0 missing/outdated");
+                                            {
+                                                let modloader = unsafe { &mut *self.modloader };
+                                                println!("[Prismatic] Finished reading enabled mods; {} enabled, {} disabled", modloader.enabled_mods.len(), modloader.indexed_mods.len() - modloader.enabled_mods.len());
+                                            }
                                             // GameState::Menu
 
                                             // TODO: This is temporary until we get ui or some other way of selecting & reloading mods.
@@ -405,7 +408,10 @@ impl ApplicationHandler<()> for Prismatic {
                                             // This is blocking, so we'll need to render the progress bar or whatever we have after each mod load.
                                             // TODO: dont use an unwrap on this in future, just here bcause im lazy
                                             match unsafe { &mut *self.modloader }.load_mods(self.bevy_app.as_mut().unwrap()) {
-                                                Ok(_) => GameState::Menu,
+                                                Ok(_) => {
+                                                    println!("[Prismatic] Successfully loaded {} mods", unsafe { &mut *self.modloader }.loaded_mods.len());
+                                                    GameState::Menu
+                                                },
                                                 Err(err) => {
                                                     eprintln!("[Prismatic] Failed to load mods due to error: {err:#?}");
                                                     GameState::AwaitingModLoader(ModLoaderTaskState::LoadingModsFailed(err))
