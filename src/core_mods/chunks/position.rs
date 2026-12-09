@@ -339,7 +339,7 @@ impl ChunkBlockIndex {
     pub const MAX_INDEX: u64 = LENGTH_CU as u64;
 
     /// Number of bits needed for each vector component of the index.
-    pub const COMPONENT_BITS: u64 = (usize::BITS - (Self::MAX_INDEX - 1).leading_zeros()) as u64;
+    pub const COMPONENT_BITS: u64 = (u64::BITS - (Self::MAX_INDEX - 1).leading_zeros()) as u64;
     /// Bitmask the same size as [`COMPONENT_BITS`](Self::COMPONENT_BITS).
     pub const COMPONENT_MASK: u64 = (1 << Self::COMPONENT_BITS) - 1;
 
@@ -354,12 +354,12 @@ impl ChunkBlockIndex {
     
     /// Attempts to create a new instance, returns some if index is less than [`MAX_INDEX`](Self::MAX_INDEX).
     pub const fn try_new(index: u64) -> Option<Self> {
-        if index < Self::MAX_INDEX as u64 { Some(Self(index)) } else { None }
+        if index < Self::MAX_INDEX { Some(Self(index)) } else { None }
     }
     
     /// Creates a new instance, wrapping the index if equal or over [`MAX_INDEX`](Self::MAX_INDEX).
     pub const fn new_wrapped(index: u64) -> Self {
-        Self(index % Self::MAX_INDEX as u64)
+        Self(index % Self::MAX_INDEX)
     }
 
     /// Returns the usize this is wrapped around.
@@ -383,7 +383,7 @@ impl ChunkBlockIndex {
 
     /// Returns the y vector component packed into this index.
     pub fn get_y(self) -> u32 {
-        ((self.0 >> Self::COMPONENT_BITS * 2) & Self::COMPONENT_MASK) as u32
+        ((self.0 >> (Self::COMPONENT_BITS * 2)) & Self::COMPONENT_MASK) as u32
     }
 
     /// Returns the z vector component packed into this index.

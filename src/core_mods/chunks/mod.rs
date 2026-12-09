@@ -3,7 +3,7 @@ use std::{mem, num::NonZeroU8};
 use glam::UVec3;
 use neoprismatic_proc_macro::{Deref, DerefMut};
 
-use crate::{backend::{identifier::IdStr, modloader::{SemVer, entry::HardcodedModEntry}}, bitvec::{BitVec, RunLengthBitVec}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, chunks::{block::BlockEntry, position::{ChunkBlockIndex, ContainedBlockPosition}}}, num_traits::One};
+use crate::{backend::{identifier::IdStr, modloader::{SemVer, entry::HardcodedModEntry}}, bitvec::{BitVec, RunLengthBitVec}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::CORE_CAMERA_DETAILS, chunks::{block::BlockEntry, position::{ChunkBlockIndex, ContainedBlockPosition}}}, num_traits::One};
 
 pub mod block;
 pub mod position;
@@ -20,7 +20,10 @@ pub const CORE_CHUNKS_DETAILS: HardcodedModEntry = HardcodedModEntry {
     credit: CREDIT,
     description: Some("Adds chunk block functionality to the game."),
     icon: ICON,
-    dependencies: &[],
+    dependencies: &[
+        // Required to render chunks.
+        CORE_CAMERA_DETAILS.as_hardcoded_dependency(true),
+    ],
     location: MOD_ID_CHUNKS,
 };
 
@@ -153,7 +156,7 @@ impl<T> ChunkContents<T> {
                 strips.push(BlockPaletteIndexStrip { 
                     palette_index: (self.volume.get_value(regular_index) as usize).into(), 
                     strip_index: chunk_block_index,
-                    strip_length: strip_length, 
+                    strip_length, 
                 });
 
                 // If we have any length remaining get adjacent strips.

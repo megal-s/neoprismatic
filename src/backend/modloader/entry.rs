@@ -79,7 +79,7 @@ impl From<HardcodedModEntry<'_>> for ModEntry {
             credit: value.credit.map(str::to_string),
             description: value.description.map(str::to_string),
             icon: value.icon.map(str::to_string),
-            dependencies: value.dependencies.into_iter().map(HardcodedModDependency::as_non_hardcoded).collect(),
+            dependencies: value.dependencies.iter().map(HardcodedModDependency::as_non_hardcoded).collect(),
             location: value.location.into(),
             hardcoded: true,
         }

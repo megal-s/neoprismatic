@@ -74,7 +74,7 @@ impl ChunkMesh {
         // TODO: mesh unaligned faces
 
         // Quads must be sorted by layer for rendering.
-        quads.sort_by(|a, b| a.layer.cmp(&b.layer));
+        quads.sort_by_key(|a| a.layer);
         let mut layer_end_indices = [0; _];
         let mut last = 0;
         for (i, end_index) in layer_end_indices.iter_mut().enumerate() {
@@ -215,6 +215,7 @@ impl ChunkMesh {
         }
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub fn push_y_face(
         quad_index: u32,
         uv_index: u32,
@@ -413,6 +414,7 @@ impl ChunkMesh {
         }
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub fn push_x_face(
         quad_index: u32,
         uv_index: u32,
@@ -469,6 +471,7 @@ impl ChunkMesh {
         })
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub fn push_z_face(
         quad_index: u32,
         uv_index: u32,

@@ -144,6 +144,7 @@ impl ChunkIndexBuffer {
     pub fn new(quad_count: u32, device: &wgpu::Device) -> Self {
         let indices = (0..quad_count).flat_map(|i| {
             let i = i << 2;
+            #[expect(clippy::identity_op, reason = "readability")]
             [i | 0, i | 3, i | 1, i | 1, i | 3, i | 2]
         }).collect::<Vec<_>>();
         Self(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -350,7 +351,7 @@ impl ChunkDrawData {
                     let instance_entry_index = lookup_result.instance_entry_index;
                     
                     instance_entry.layers = layers;
-                    instance_entry.layer_end_indices;
+                    instance_entry.layer_end_indices = layer_end_indices;
                     let instance_entry = *instance_entry;
                     
                     let old_data_entry_index = lookup_result.data_entry_index;
@@ -696,7 +697,7 @@ pub fn update_chunk_bind_groups(
                 buffer_instance_entry,
             })
         }).collect::<Vec<_>>();
-        modified.sort_by(|a, b| a.buffer_data_entry.quad_data_address.cmp(&b.buffer_data_entry.quad_data_address));
+        modified.sort_by_key(|a| a.buffer_data_entry.quad_data_address);
         
         let ChunkDrawData {
             staging_belt,
@@ -782,7 +783,7 @@ pub fn update_chunk_bind_groups(
             // Advance loop.
             i += joined_count;
         }
-        modified.sort_by(|a, b| a.buffer_instance_entry.instance_data_address.cmp(&b.buffer_instance_entry.instance_data_address));
+        modified.sort_by_key(|a| a.buffer_instance_entry.instance_data_address);
         
         // Write instance data.
         let mut i = 0; 

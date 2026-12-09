@@ -1,13 +1,15 @@
-use crate::{backend::{identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::{HardcodedModEntry, HardcodedModLookupKey}}}, core_mods::chunks::CORE_CHUNKS_DETAILS};
+use crate::{backend::{identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::{HardcodedModEntry, HardcodedModLookupKey}}}, core_mods::{camera::CORE_CAMERA_DETAILS, chunks::CORE_CHUNKS_DETAILS, player::CORE_PLAYER_DETAILS}};
 
 use bevy_app::App as BevyApp;
 
+pub mod camera;
 pub mod chunks;
+pub mod player;
 
 /// Current version of the modding api.
 pub const CURRENT_API_VER: SemVer = SemVer::V0;
 /// Source used for official/hardcoded mods.
-pub const SOURCE: &'static str = "dev.megal";
+pub const SOURCE: &str = "dev.megal";
 // TODO: decide on a default license
 /// License used for official/hardcoded mods.
 pub const LICENSE: Option<&'static str> = Some("placeholder/undecided");
@@ -18,25 +20,34 @@ pub const CREDIT: Option<&'static str> = None;
 /// Icon filename used used for official/hardcoded mods.
 pub const ICON: Option<&'static str> = Some("icon.png");
 
-pub const MOD_ID_CORE: &'static str = "prismatic_core";
-pub const MOD_ID_CHUNKS: &'static str = "prismatic_core_chunks";
+pub const MOD_ID_CORE: &str = "prismatic_core";
+
+pub const MOD_ID_CAMERA: &str = "prismatic_core_camera";
+pub const MOD_ID_CHUNKS: &str = "prismatic_core_chunks";
+pub const MOD_ID_PLAYER: &str = "prismatic_core_player";
 
 /// All hardcoded mods.
-pub const HARDCODED_MODS: [HardcodedModEntry<'static>; 2] = [
+pub const HARDCODED_MODS: [HardcodedModEntry<'static>; 4] = [
     CORE_DETAILS,
+    CORE_CAMERA_DETAILS,
     CORE_CHUNKS_DETAILS,
+    CORE_PLAYER_DETAILS,
 ];
 
 /// Default "vanilla" experience.
-pub const VANILLA_MODS: [HardcodedModLookupKey<'static>; 2] = [
+pub const VANILLA_MODS: [HardcodedModLookupKey<'static>; 4] = [
     CORE_DETAILS.as_hardcoded_lookup_key(),
+    CORE_CAMERA_DETAILS.as_hardcoded_lookup_key(),
     CORE_CHUNKS_DETAILS.as_hardcoded_lookup_key(),
+    CORE_PLAYER_DETAILS.as_hardcoded_lookup_key(),
 ];
 
 /// Bare minimum mods to still have a playable experience.
-pub const MINIMAL_MODS: [HardcodedModLookupKey<'static>; 2] = [
+pub const MINIMAL_MODS: [HardcodedModLookupKey<'static>; 4] = [
     CORE_DETAILS.as_hardcoded_lookup_key(),
+    CORE_CAMERA_DETAILS.as_hardcoded_lookup_key(),
     CORE_CHUNKS_DETAILS.as_hardcoded_lookup_key(),
+    CORE_PLAYER_DETAILS.as_hardcoded_lookup_key(),
 ];
 
 pub const CORE_DETAILS: HardcodedModEntry = HardcodedModEntry {
@@ -52,7 +63,9 @@ pub const CORE_DETAILS: HardcodedModEntry = HardcodedModEntry {
     description: Some("Collection of all core prismatic modules for ease of use."),
     icon: ICON,
     dependencies: &[
+        CORE_CAMERA_DETAILS.as_hardcoded_dependency(true),
         CORE_CHUNKS_DETAILS.as_hardcoded_dependency(true),
+        CORE_PLAYER_DETAILS.as_hardcoded_dependency(true),
     ],
     location: MOD_ID_CORE,
 };
@@ -67,6 +80,7 @@ pub fn on_load_early(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bev
         return Err(anyhow::anyhow!("invalid coremod api version, expected current api version {CURRENT_API_VER} but found {}", loading_mod.entry.api_version));
     }
     
+    #[expect(clippy::match_single_binding, reason = "unfinished")]
     match loading_mod.entry.lookup_key().mod_id.as_str() {
         // MOD_ID_CORE => { Ok(()) },
         _ => Ok(())
@@ -75,6 +89,7 @@ pub fn on_load_early(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bev
 
 /// Called when this mod is loaded.
 pub fn on_load(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bevy_app: &mut BevyApp) -> anyhow::Result<()> {
+    #[expect(clippy::match_single_binding, reason = "unfinished")]
     match loading_mod.entry.lookup_key().mod_id.as_str() {
         // MOD_ID_CORE => { Ok(()) },
         _ => Ok(())
@@ -83,6 +98,7 @@ pub fn on_load(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bevy_app:
 
 /// Called after all mods have run `on_load`.
 pub fn on_load_late(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bevy_app: &mut BevyApp) -> anyhow::Result<()> {
+    #[expect(clippy::match_single_binding, reason = "unfinished")]
     match loading_mod.entry.lookup_key().mod_id.as_str() {
         // MOD_ID_CORE => { Ok(()) },
         _ => Ok(())
@@ -91,6 +107,7 @@ pub fn on_load_late(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bevy
 
 /// Called before any mods have run `on_unload`. 
 pub fn pre_unload(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bevy_app: &mut BevyApp) -> anyhow::Result<()> {
+    #[expect(clippy::match_single_binding, reason = "unfinished")]
     match loading_mod.entry.lookup_key().mod_id.as_str() {
         // MOD_ID_CORE => { Ok(()) },
         _ => Ok(())
@@ -99,6 +116,7 @@ pub fn pre_unload(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bevy_a
 
 /// Function to handle unloading all core mods.
 pub fn on_unload(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bevy_app: &mut BevyApp) -> anyhow::Result<()> {
+    #[expect(clippy::match_single_binding, reason = "unfinished")]
     match loading_mod.entry.lookup_key().mod_id.as_str() {
         // MOD_ID_CORE => { Ok(()) },
         _ => Ok(())

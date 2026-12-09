@@ -141,13 +141,13 @@ impl GpuState {
             .iter()
             .find(|f| matches!(f, wgpu::TextureFormat::R16Float))
             .copied()
-            .or(surface_capabilities.formats.get(0).copied())
+            .or(surface_capabilities.formats.first().copied())
             .ok_or(anyhow::anyhow!("No compatible texture format found for window surface"))?;
         let surface_present_mode = surface_capabilities.present_modes
             .iter()
             .find(|p| matches!(p, wgpu::PresentMode::AutoNoVsync))
             .copied()
-            .or(surface_capabilities.present_modes.get(0).copied())
+            .or(surface_capabilities.present_modes.first().copied())
             .ok_or(anyhow::anyhow!("No compatible present mode found for window surface"))?;
 
         let window_size = window.inner_size();

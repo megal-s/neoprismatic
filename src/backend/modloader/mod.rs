@@ -32,9 +32,9 @@ impl ModLoader {
         } {
             eprintln!("[ModLoader] Failed to regenerate hardcoded mod entries due to error: {err:?}");
         }
-        let _ = fs::create_dir(&root_dir.join("modpacks"));
+        let _ = fs::create_dir(root_dir.join("modpacks"));
         // Ensure enabled modlist exists, create modlist with core mods if it doesnt.
-        let _ = File::create_new(&root_dir.join("enabled.toml"));
+        let _ = File::create_new(root_dir.join("enabled.toml"));
 
         ModLoader {
             mod_full_lookup: HashMap::new(),
@@ -240,7 +240,7 @@ impl ModLoader {
         }
 
         // Sort so hardcoded mods are first.
-        loading_mods.sort_by(|a, b| b.entry.hardcoded.cmp(&a.entry.hardcoded));
+        loading_mods.sort_by_key(|a| std::cmp::Reverse(a.entry.hardcoded));
         let mut context = ModLoaderContext {
             current_stage: 0,
             full_loading_mod_lookup: HashMap::with_capacity(self.enabled_mods.len()),
@@ -287,7 +287,7 @@ impl ModLoader {
         }
         // TODO: load non hardcoded here
 
-        return Ok(());
+        Ok(())
     }
 }
 
@@ -357,12 +357,12 @@ impl<T: Copy> SharedLookupResult<T> {
         }
     }
 
-    pub fn len(&self) -> usize {
-        match self {
-            SharedLookupResult::Single(_) => 1,
-            SharedLookupResult::SharedId(items) => items.len(),
-        }
-    }
+    // pub fn len(&self) -> usize {
+    //     match self {
+    //         SharedLookupResult::Single(_) => 1,
+    //         SharedLookupResult::SharedId(items) => items.len(),
+    //     }
+    // }
 }
 
 #[derive(SerializeDisplay, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Debug)]
