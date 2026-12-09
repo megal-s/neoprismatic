@@ -459,6 +459,18 @@ impl ApplicationHandler<()> for Prismatic {
                         self.game_state = match futures_lite::future::block_on(task) {
                             Ok(_) => {
                                 println!("[Prismatic] Finished unloading mods");
+                                // TODO: improve+test this to make sure there arent any issues with recreating the bevy app.
+                                println!("[Prismatic] Removing bevy app");
+                                if let Some(bevy_app) = &mut self.bevy_app {
+                                    for sub_app in bevy_app.sub_apps_mut().iter_mut() {
+                                        sub_app.world_mut().clear_all();
+                                    }
+                                }
+                                
+                                println!("[Prismatic] Creating new bevy app");
+                                self.bevy_app = Some(initialize_bevy_app());
+                                share_window_to_bevy_app(self.bevy_app.as_mut(), &self.main_window_state, true);
+                                
                                 GameState::Menu
                             },
                             Err(err) => {
@@ -494,10 +506,18 @@ impl ApplicationHandler<()> for Prismatic {
             else if let Some(main_gpu_state) = self.main_window_state.gpu_state.as_mut() && (main_gpu_state.force_reconfig_next_frame || force_main_surface_reconfigure) {
                 let surface_config = main_gpu_state.surface_config.lock().clone();
                 main_gpu_state.surface.configure(&main_gpu_state.device, &surface_config);
+                
+                // Insert surface config into main world so that we can use it to update our camera aspect ratios.
+                let maybe_last_surface_config = bevy_app.world_mut().remove_resource::<MainSurfaceConfiguration>();
+                bevy_app.insert_resource(MainSurfaceConfiguration(surface_config.clone()));
+                if let Some(last_surface_config) = maybe_last_surface_config {
+                    bevy_app.insert_resource(LastMainSurfaceConfiguration(last_surface_config.0));
+                }
+                
                 if let Some(render_app) = bevy_app.get_sub_app_mut(RenderAppLabel) {
-                    let maybe_last_surface_config = render_app.world_mut().remove_resource::<MainSurfaceConfiguration>();
+                    let maybe_last_render_surface_config = render_app.world_mut().remove_resource::<MainSurfaceConfiguration>();
                     render_app.insert_resource(MainSurfaceConfiguration(surface_config));
-                    if let Some(last_surface_config) = maybe_last_surface_config {
+                    if let Some(last_surface_config) = maybe_last_render_surface_config {
                         render_app.insert_resource(LastMainSurfaceConfiguration(last_surface_config.0));
                     }
                 }
@@ -634,17 +654,25 @@ fn share_window_to_bevy_app(bevy_app: Option<&mut BevyApp>, main_window_state: &
         return;
     };
 
-    bevy_app
-        .insert_resource(MainWindow(main_window.clone()));
+    let main_surface_configuration = main_gpu_state.surface_config.lock().clone();
     
+    if reset_last_main_surface_config {
+        bevy_app.insert_resource(LastMainSurfaceConfiguration(main_surface_configuration.clone()));
+    }
+
+    bevy_app
+        .insert_resource(MainWindow(main_window.clone()))
+        .insert_resource(MainSurfaceConfiguration(main_surface_configuration.clone()))
+        .insert_resource(MainSurfaceConfigurationMutex(main_gpu_state.surface_config.clone()));
+
     let Some(render_app) = bevy_app.get_sub_app_mut(RenderAppLabel) else {
         return;
     };
-
-    let main_surface_configuration = main_gpu_state.surface_config.lock().clone();
+    
     if reset_last_main_surface_config {
         render_app.insert_resource(LastMainSurfaceConfiguration(main_surface_configuration.clone()));
     }
+
     render_app
         .insert_resource(MainWindow(main_window))
         .insert_resource(MainAdapter(main_gpu_state.adapter.clone()))
@@ -653,4 +681,5 @@ fn share_window_to_bevy_app(bevy_app: Option<&mut BevyApp>, main_window_state: &
         .insert_resource(MainSurface(main_gpu_state.surface.clone()))
         .insert_resource(MainSurfaceConfiguration(main_surface_configuration))
         .insert_resource(MainSurfaceConfigurationMutex(main_gpu_state.surface_config.clone()));
+    
 }

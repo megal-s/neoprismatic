@@ -88,10 +88,9 @@ pub fn on_load_early(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bev
 }
 
 /// Called when this mod is loaded.
-pub fn on_load(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bevy_app: &mut BevyApp) -> anyhow::Result<()> {
-    #[expect(clippy::match_single_binding, reason = "unfinished")]
+pub fn on_load(context: &ModLoaderContext, loading_mod: &LoadingMod, bevy_app: &mut BevyApp) -> anyhow::Result<()> {
     match loading_mod.entry.lookup_key().mod_id.as_str() {
-        // MOD_ID_CORE => { Ok(()) },
+        MOD_ID_CAMERA => camera::on_load(context, bevy_app),
         _ => Ok(())
     }
 }

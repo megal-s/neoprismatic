@@ -287,6 +287,7 @@ impl ModLoader {
         }
         // TODO: load non hardcoded here
 
+        self.loaded_mods = context.loading_mods.iter().map(|loading| loading.index).collect();
         Ok(())
     }
 }
