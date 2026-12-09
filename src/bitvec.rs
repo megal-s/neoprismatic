@@ -6,7 +6,7 @@ use std::{cmp::Ordering, io::Write, num::NonZeroU8};
 
 use crate::num_traits::One;
 
-/// Wrapper around [`BitVec`] that splits its `bits` into run length and value.
+/// [`BitVec`] that splits its `bits` into run length and value.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct RunLengthBitVec {
     /// Number of bits to use for run length of each entry.
@@ -20,12 +20,12 @@ pub struct RunLengthBitVec {
 }
 
 impl RunLengthBitVec {
-    /// Creates a new [`SplitBitVec`].
+    /// Creates a new [`RunLengthBitVec`].
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Creates a new [`SplitBitVec`] with the given bit and entry counts.
+    /// Creates a new [`RunLengthBitVec`] with the given bit and entry counts.
     pub fn new_sized(run_bits: NonZeroU8, value_bits: NonZeroU8, count: usize) -> Self {
         if count == 0 {
             return Self {
