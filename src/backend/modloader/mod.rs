@@ -379,12 +379,9 @@ impl SemVer {
 }
 
 impl SemVer {
-    /// True if `other` is:
-    /// 
-    /// - On the same MAJOR version.
-    /// - On a greater MINOR version OR on the same MINOR version and on a greater/equal PATCH version.
-    /// 
-    /// `MAJORx == MAJORy && (MINORx > MINORy || (MINORx == MINORy && PATCHx >= PATCHy))`.
+    /// `other` is compatible if it has an equal **major** version and either:
+    /// - A greater **minor** version with any **patch** number.
+    /// - An equal **minor** version with an equal or greater **patch** number.
     pub fn is_compatible(self, other: Self) -> bool {
         self.0 == other.0 && (self.1 < other.1 || (self.1 == other.1 && self.2 <= other.2)) 
     }

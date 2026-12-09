@@ -92,6 +92,11 @@ pub struct ModDependency {
     pub required: bool,
     pub mod_id: IdString,
     pub source_id: String,
+    /// Minimum compatible mod version.
+    /// 
+    /// A valid enabled mod must have an equal **major** version and either:
+    /// - A greater **minor** version with any **patch** number.
+    /// - An equal **minor** version with an equal or greater **patch** number.
     pub mod_version: SemVer,
 }
 
