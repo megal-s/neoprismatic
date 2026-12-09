@@ -379,7 +379,7 @@ impl ApplicationHandler<()> for Prismatic {
                                 unsafe { ModLoaderTaskState::begin_enabled_read(self.modloader) }
                             },
                             Err(err) => {
-                                eprintln!("[Prismatic] Failed to index mods due to error: {err:?}");
+                                eprintln!("[Prismatic] Failed to index mods due to error: {err:#?}");
                                 ModLoaderTaskState::IndexingFailed(err)
                             },
                         });
@@ -407,7 +407,7 @@ impl ApplicationHandler<()> for Prismatic {
                                             match unsafe { &mut *self.modloader }.load_mods(self.bevy_app.as_mut().unwrap()) {
                                                 Ok(_) => GameState::Menu,
                                                 Err(err) => {
-                                                    eprintln!("[Prismatic] Failed to load mods due to error: {err:?}");
+                                                    eprintln!("[Prismatic] Failed to load mods due to error: {err:#?}");
                                                     GameState::AwaitingModLoader(ModLoaderTaskState::LoadingModsFailed(err))
                                                 },
                                             }
@@ -424,7 +424,7 @@ impl ApplicationHandler<()> for Prismatic {
                                 }
                             },
                             Err(err) => {
-                                eprintln!("[Prismatic] Failed to read enabled mods due to error: {err:?}");
+                                eprintln!("[Prismatic] Failed to read enabled mods due to error: {err:#?}");
                                 GameState::AwaitingModLoader(ModLoaderTaskState::EnabledReadFailed(err))
                             },
                         };
@@ -456,7 +456,7 @@ impl ApplicationHandler<()> for Prismatic {
                                 GameState::Menu
                             },
                             Err(err) => {
-                                eprintln!("[Prismatic] Failed to unload mods due to error {err:?}");
+                                eprintln!("[Prismatic] Failed to unload mods due to error {err:#?}");
                                 GameState::AwaitingModLoader(UnloadingModsFailed(err))
                             },
                         }
