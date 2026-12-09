@@ -1,8 +1,16 @@
 //! Types and systems used to represent 3D transformations.
 
-use bevy_ecs::{change_detection::DetectChanges, component::Component, entity::Entity, query::{Changed, Or, With, Without}, system::{Populated, Query}, world::{Mut, Ref}};
+use bevy_ecs::{change_detection::DetectChanges, component::Component, entity::Entity, query::{Changed, Or, With, Without}, schedule::SystemSet, system::{Populated, Query}, world::{Mut, Ref}};
 use glam::{Affine3A, Quat, Vec3};
 use neoprismatic_proc_macro::{Deref, DerefMut};
+
+#[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TransformSystems {
+    /// Applies [`TranslationAttachment`]s to [`Transform`]s.
+    ApplyTranslationAttachements,
+    /// Computes [`AffineTransform`]s.
+    ComputeAffineTransforms,
+}
 
 /// 3D transformation component.
 #[derive(Component, Clone, Copy, PartialEq, Default, Debug)]
@@ -89,8 +97,6 @@ pub struct TranslationAttachment(pub Entity);
 /// The offset applied when [`TranslationAttachment`] copies a translation.
 #[derive(Component, Clone, Copy, PartialEq, Default, Debug, Deref)]
 pub struct TranslationAttachmentOffset(Vec3);
-
-// TODO: both of these systems need to be added to PostUpdate.
 
 /// Moves entities with [`TranslationAttachment`]s to their targets.
 #[expect(clippy::type_complexity)]
