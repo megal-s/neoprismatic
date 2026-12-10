@@ -11,7 +11,7 @@ use hashbrown::HashMap;
 use parking_lot::Mutex;
 use winit::{application::ApplicationHandler, event::{KeyEvent, MouseButton, WindowEvent}, event_loop::ActiveEventLoop, keyboard::{KeyCode, PhysicalKey}, window::{Window, WindowAttributes, WindowId}};
 
-use crate::backend::{ecs_extract::{Extract, ExtractedWorld, ExtractionWorld}, ecs_input::{ButtonInput, CursorInput, InputTickSystems}, ecs_render::{ForceMainSurfaceReconfigure, LastMainSurfaceConfiguration, MainAdapter, MainDevice, MainQueue, MainSurface, MainSurfaceConfiguration, MainSurfaceConfigurationMutex, MainSurfaceLost, MainSurfaceTexture, MainSurfaceTextureManager, MainWindow, ReloadAssets, Render, RenderAppLabel, RenderSystems}, modloader::{ModLoadError, ModLoader, entry::ModLookupKey}, prismatic::ModLoaderTaskState::{EnabledReadMissing, EnabledReadPartiallyFailed, UnloadingModsFailed}, transform::{TransformSystems, apply_translation_attachments, compute_transform_affines}};
+use crate::backend::{ecs_entity::{SyncEntityCounterpartsSystem, sync_entity_counterparts}, ecs_extract::{Extract, ExtractedWorld, ExtractionWorld}, ecs_input::{ButtonInput, CursorInput, InputTickSystems}, ecs_render::{ForceMainSurfaceReconfigure, LastMainSurfaceConfiguration, MainAdapter, MainDevice, MainQueue, MainSurface, MainSurfaceConfiguration, MainSurfaceConfigurationMutex, MainSurfaceLost, MainSurfaceTexture, MainSurfaceTextureManager, MainWindow, ReloadAssets, Render, RenderAppLabel, RenderSystems}, modloader::{ModLoadError, ModLoader, entry::ModLookupKey}, prismatic::ModLoaderTaskState::{EnabledReadMissing, EnabledReadPartiallyFailed, UnloadingModsFailed}, transform::{TransformSystems, apply_translation_attachments, compute_transform_affines}};
 
 /// The actual game itself.
 pub struct Prismatic {
@@ -643,6 +643,8 @@ fn initialize_bevy_app() -> BevyApp {
                 RenderSystems::Cleanup,
             ).chain(),
         )
+        .init_resource::<MainSurfaceTextureManager>()
+        .add_systems(Extract, sync_entity_counterparts.in_set(SyncEntityCounterpartsSystem))
         .add_systems(Render, (|world: &mut BevyWorld| {
             world.resource_scope(|world, mut schedules: Mut<Schedules>| {
                 schedules
@@ -651,7 +653,6 @@ fn initialize_bevy_app() -> BevyApp {
                     .apply_deferred(world);
             });
         }).in_set(RenderSystems::ApplyExtractCommands))
-        .init_resource::<MainSurfaceTextureManager>()
         .add_systems(Render, MainSurfaceTextureManager::create
             .run_if(
                 (|tm: Res<MainSurfaceTextureManager>| matches!(*tm, MainSurfaceTextureManager::CreateOnly | MainSurfaceTextureManager::CreateAndPresent))

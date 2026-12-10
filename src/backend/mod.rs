@@ -10,6 +10,7 @@ pub mod modloader;
 pub mod ecs_extract;
 pub mod ecs_input;
 pub mod ecs_render;
+pub mod ecs_entity;
 pub mod identifier;
 pub mod prismatic;
 pub mod transform;
