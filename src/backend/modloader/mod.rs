@@ -1,11 +1,12 @@
 use std::{fmt::Display, fs::{self, File}, io::ErrorKind, path::PathBuf};
 
 use bevy_app::App as BevyApp;
+use bevy_ecs::resource::Resource;
 use hashbrown::{HashMap, HashSet, hash_map::Entry};
 use serde::{Deserialize, Serialize};
 use serde_with::SerializeDisplay;
 
-use crate::{backend::modloader::entry::{ModDependency, ModEntry, ModLookupKey, VersionlessModLookupKey}, core_mods::{self, HARDCODED_MODS}};
+use crate::{backend::{ecs_render::RenderAppLabel, modloader::entry::{ModDependency, ModEntry, ModLookupKey, VersionlessModLookupKey}}, core_mods::{self, HARDCODED_MODS}};
 
 pub mod entry;
 
@@ -215,7 +216,6 @@ impl ModLoader {
                     loading_mods.push(LoadingMod {
                         index: *index,
                         entry: entry.clone(),
-                        finished_stage: 0,
                     });
                     hardcoded_count += entry.hardcoded as usize;
                 },
@@ -288,7 +288,49 @@ impl ModLoader {
         // TODO: load non hardcoded here
 
         self.loaded_mods = context.loading_mods.iter().map(|loading| loading.index).collect();
+        let loaded_mod_entries = LoadedModEntries { version_lookup };
+        if let Some(render_app) = bevy_app.get_sub_app_mut(RenderAppLabel) {
+            render_app.insert_resource(loaded_mod_entries.clone());
+        }
+        bevy_app.insert_resource(loaded_mod_entries);
+
         Ok(())
+    }
+}
+
+/// Resource for looking up loaded version(s) of a mod.
+#[derive(Resource, Clone, Default, Debug)]
+#[component(immutable)]
+pub struct LoadedModEntries {
+    pub version_lookup: HashMap<VersionlessModLookupKey, SharedLookupResult<SemVer>>,
+}
+
+impl LoadedModEntries {
+    /// Returns true if a compatible version of the given dependency is loaded.
+    pub fn is_dependency_loaded(&self, dependency: &ModDependency) -> bool {
+        let Some(shared) = self.version_lookup.get(&dependency.versionless_lookup_key()) else {
+            return false;
+        };
+        match shared {
+            SharedLookupResult::Single(version) => dependency.mod_version.is_compatible(*version),
+            SharedLookupResult::SharedId(items) => items.iter().any(|version| dependency.mod_version.is_compatible(*version)),
+        }
+    }
+
+    /// Returns the highest compatible loaded version of the given dependency.
+    pub fn get_highest_compatible_dependency_version(&self, dependency: &ModDependency) -> Option<SemVer> {
+        match self.version_lookup.get(&dependency.versionless_lookup_key())? {
+            SharedLookupResult::Single(version) => if dependency.mod_version.is_compatible(*version) { Some(*version) } else { None },
+            SharedLookupResult::SharedId(items) => {
+                let mut highest = None;
+                for version in items {
+                    if dependency.mod_version.is_compatible(*version) && highest.is_none_or(|hv| hv < *version) {
+                        highest = Some(*version);
+                    }
+                }
+                highest
+            },
+        }
     }
 }
 
@@ -304,11 +346,9 @@ pub struct ModLoaderContext {
 #[derive(Debug)]
 pub struct LoadingMod {
     /// Index of the mod within the modloader.
-    pub index: usize,
+    index: usize,
     /// Entry tied to this mod.
     pub entry: ModEntry,
-    /// Whether this mod has finished the current loading stage.
-    pub finished_stage: u32,
 }
 
 /// TODO: add output with thiserror
