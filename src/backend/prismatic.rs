@@ -6,11 +6,12 @@ use bevy_app::{App as BevyApp, PluginsState, PostStartup, PostUpdate, PreStartup
 use bevy_ecs::{schedule::{IntoScheduleConfigs, Schedule, ScheduleBuildSettings, ScheduleLabel, Schedules, SystemCondition, common_conditions::{not, resource_exists}}, system::Res, world::{Mut, World as BevyWorld}};
 use bevy_tasks::{IoTaskPool, Task};
 use bevy_time::TimePlugin;
+use glam::DVec2;
 use hashbrown::HashMap;
 use parking_lot::Mutex;
 use winit::{application::ApplicationHandler, event::{KeyEvent, MouseButton, WindowEvent}, event_loop::ActiveEventLoop, keyboard::{KeyCode, PhysicalKey}, window::{Window, WindowAttributes, WindowId}};
 
-use crate::backend::{ecs_extract::{Extract, ExtractedWorld, ExtractionWorld}, ecs_input::ButtonInput, ecs_render::{ForceMainSurfaceReconfigure, LastMainSurfaceConfiguration, MainAdapter, MainDevice, MainQueue, MainSurface, MainSurfaceConfiguration, MainSurfaceConfigurationMutex, MainSurfaceLost, MainSurfaceTexture, MainSurfaceTextureManager, MainWindow, ReloadAssets, Render, RenderAppLabel, RenderSystems}, modloader::{ModLoadError, ModLoader, entry::ModLookupKey}, prismatic::ModLoaderTaskState::{EnabledReadMissing, EnabledReadPartiallyFailed, UnloadingModsFailed}, transform::{TransformSystems, apply_translation_attachments, compute_transform_affines}};
+use crate::backend::{ecs_extract::{Extract, ExtractedWorld, ExtractionWorld}, ecs_input::{ButtonInput, CursorInput}, ecs_render::{ForceMainSurfaceReconfigure, LastMainSurfaceConfiguration, MainAdapter, MainDevice, MainQueue, MainSurface, MainSurfaceConfiguration, MainSurfaceConfigurationMutex, MainSurfaceLost, MainSurfaceTexture, MainSurfaceTextureManager, MainWindow, ReloadAssets, Render, RenderAppLabel, RenderSystems}, modloader::{ModLoadError, ModLoader, entry::ModLookupKey}, prismatic::ModLoaderTaskState::{EnabledReadMissing, EnabledReadPartiallyFailed, UnloadingModsFailed}, transform::{TransformSystems, apply_translation_attachments, compute_transform_affines}};
 
 /// The actual game itself.
 pub struct Prismatic {
@@ -78,7 +79,6 @@ impl ModLoaderTaskState {
 pub struct WindowState {
     pub window: Option<Arc<Window>>,
     pub gpu_state: Option<GpuState>,
-    pub hovered: bool,
     pub focused: bool,
     pub input_tracker: InputTracker,
 }
@@ -202,6 +202,10 @@ impl GpuState {
 /// Tracks inputs so that they can be later handled/processed.
 #[derive(Clone, Default, Debug)]
 pub struct InputTracker {
+    pub cursor_hovered: bool,
+    pub last_cursor_position: DVec2,
+    pub cursor_position: DVec2,
+
     pub keyboard: HashMap<KeyCode, InputTrackerButtonState>,
     pub mouse: HashMap<MouseButton, InputTrackerButtonState>,
 }
@@ -211,6 +215,7 @@ impl InputTracker {
     pub fn advance_next_frame(&mut self) {
         self.keyboard.values_mut().for_each(|s| *s = s.advance_next_frame());
         self.mouse.values_mut().for_each(|s| *s = s.advance_next_frame());
+        self.last_cursor_position = self.cursor_position;
     }
 }
 
@@ -309,6 +314,7 @@ impl ApplicationHandler<()> for Prismatic {
         _window_id: WindowId,
         event: WindowEvent,
     ) {
+        // TODO: give mods a way of reading raw events.
         match event {
             // WindowEvent::ActivationTokenDone { serial, token } => todo!(),
             WindowEvent::Resized(physical_size) => {
@@ -339,15 +345,19 @@ impl ApplicationHandler<()> for Prismatic {
                 },
                 ..
             } => {
-                self.main_window_state.input_tracker.keyboard.entry(key_code).or_default().update(state.is_pressed());
+                let button_state= self.main_window_state.input_tracker.keyboard.entry(key_code).or_default();
+                *button_state = button_state.update(state.is_pressed())
             },
             // WindowEvent::ModifiersChanged(modifiers) => todo!(),
             // WindowEvent::Ime(ime) => todo!(),
-            // WindowEvent::CursorMoved { device_id, position } => todo!(),
-            // WindowEvent::CursorEntered { device_id } => todo!(),
-            // WindowEvent::CursorLeft { device_id } => todo!(),
+            WindowEvent::CursorMoved { position, .. } => self.main_window_state.input_tracker.cursor_position = DVec2::new(position.x, position.y),
+            WindowEvent::CursorEntered { .. } => self.main_window_state.input_tracker.cursor_hovered = true,
+            WindowEvent::CursorLeft { .. } => self.main_window_state.input_tracker.cursor_hovered = false,
             // WindowEvent::MouseWheel { device_id, delta, phase } => todo!(),
-            // WindowEvent::MouseInput { device_id, state, button } => todo!(),
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button_state= self.main_window_state.input_tracker.mouse.entry(button).or_default();
+                *button_state = button_state.update(state.is_pressed())
+            },
             // WindowEvent::PinchGesture { device_id, delta, phase } => todo!(),
             // WindowEvent::PanGesture { device_id, delta, phase } => todo!(),
             // WindowEvent::DoubleTapGesture { device_id } => todo!(),
@@ -523,6 +533,13 @@ impl ApplicationHandler<()> for Prismatic {
                 }
             }
         
+            bevy_app.world_mut().resource_mut::<CursorInput>().update(
+                self.main_window_state.input_tracker.cursor_hovered, 
+                self.main_window_state.input_tracker.last_cursor_position, 
+                self.main_window_state.input_tracker.cursor_position, 
+                self.main_window_state.window.as_ref().map(|window| window.inner_size()),
+                self.main_window_state.window.as_ref().map(|window| window.scale_factor()),
+            );
             bevy_app.world_mut().resource_mut::<ButtonInput<KeyCode>>().update(self.main_window_state.input_tracker.keyboard.clone());
             bevy_app.world_mut().resource_mut::<ButtonInput<MouseButton>>().update(self.main_window_state.input_tracker.mouse.clone());
 
@@ -566,6 +583,7 @@ fn initialize_bevy_app() -> BevyApp {
         }}))
         .add_schedule(Schedule::new(ReloadAssets))
         .init_resource::<ExtractionWorld>()
+        .init_resource::<CursorInput>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<MouseButton>>()
         .add_systems(PostUpdate, (
