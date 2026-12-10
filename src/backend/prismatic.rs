@@ -2,7 +2,7 @@
 
 use std::{mem, path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
-use bevy_app::{App as BevyApp, PluginsState, PostStartup, PostUpdate, PreStartup, Startup, SubApp as BevySubApp, TaskPoolOptions, TaskPoolPlugin, TaskPoolThreadAssignmentPolicy};
+use bevy_app::{App as BevyApp, FixedPostUpdate, PluginsState, PostStartup, PostUpdate, PreStartup, Startup, SubApp as BevySubApp, TaskPoolOptions, TaskPoolPlugin, TaskPoolThreadAssignmentPolicy};
 use bevy_ecs::{schedule::{IntoScheduleConfigs, Schedule, ScheduleBuildSettings, ScheduleLabel, Schedules, SystemCondition, common_conditions::{not, resource_exists}}, system::Res, world::{Mut, World as BevyWorld}};
 use bevy_tasks::{IoTaskPool, Task};
 use bevy_time::TimePlugin;
@@ -11,7 +11,7 @@ use hashbrown::HashMap;
 use parking_lot::Mutex;
 use winit::{application::ApplicationHandler, event::{KeyEvent, MouseButton, WindowEvent}, event_loop::ActiveEventLoop, keyboard::{KeyCode, PhysicalKey}, window::{Window, WindowAttributes, WindowId}};
 
-use crate::backend::{ecs_extract::{Extract, ExtractedWorld, ExtractionWorld}, ecs_input::{ButtonInput, CursorInput}, ecs_render::{ForceMainSurfaceReconfigure, LastMainSurfaceConfiguration, MainAdapter, MainDevice, MainQueue, MainSurface, MainSurfaceConfiguration, MainSurfaceConfigurationMutex, MainSurfaceLost, MainSurfaceTexture, MainSurfaceTextureManager, MainWindow, ReloadAssets, Render, RenderAppLabel, RenderSystems}, modloader::{ModLoadError, ModLoader, entry::ModLookupKey}, prismatic::ModLoaderTaskState::{EnabledReadMissing, EnabledReadPartiallyFailed, UnloadingModsFailed}, transform::{TransformSystems, apply_translation_attachments, compute_transform_affines}};
+use crate::backend::{ecs_extract::{Extract, ExtractedWorld, ExtractionWorld}, ecs_input::{ButtonInput, CursorInput, InputTickSystems}, ecs_render::{ForceMainSurfaceReconfigure, LastMainSurfaceConfiguration, MainAdapter, MainDevice, MainQueue, MainSurface, MainSurfaceConfiguration, MainSurfaceConfigurationMutex, MainSurfaceLost, MainSurfaceTexture, MainSurfaceTextureManager, MainWindow, ReloadAssets, Render, RenderAppLabel, RenderSystems}, modloader::{ModLoadError, ModLoader, entry::ModLookupKey}, prismatic::ModLoaderTaskState::{EnabledReadMissing, EnabledReadPartiallyFailed, UnloadingModsFailed}, transform::{TransformSystems, apply_translation_attachments, compute_transform_affines}};
 
 /// The actual game itself.
 pub struct Prismatic {
@@ -589,7 +589,11 @@ fn initialize_bevy_app() -> BevyApp {
         .add_systems(PostUpdate, (
             apply_translation_attachments.in_set(TransformSystems::ApplyTranslationAttachements),
             compute_transform_affines.in_set(TransformSystems::ComputeAffineTransforms),
-        ));
+        ))
+        .add_systems(FixedPostUpdate, (
+            ButtonInput::<KeyCode>::advance_next_tick,
+            ButtonInput::<MouseButton>::advance_next_tick,
+        ).in_set(InputTickSystems::AdvanceButtonInput));
     // TODO: init other backend related resources here.
 
     let mut render_app = BevySubApp::new();

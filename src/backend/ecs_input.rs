@@ -2,12 +2,18 @@
 
 use std::hash::Hash;
 
-use bevy_ecs::resource::Resource;
+use bevy_ecs::{resource::Resource, schedule::SystemSet, system::ResMut};
 use glam::DVec2;
 use hashbrown::{HashMap, hash_map::Entry};
 use winit::dpi::PhysicalSize;
 
 use crate::backend::prismatic::InputTrackerButtonState;
+
+#[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum InputTickSystems {
+    /// Runs [`ButtonInput::advance_next_tick`] on all button input types.
+    AdvanceButtonInput,
+}
 
 // TODO: in future consider making both of these per window.
 // TODO: add controller/gamepad support.
@@ -119,9 +125,19 @@ impl<T: Eq + Hash> ButtonInput<T> {
         self.frame = states;
     }
 
-    /// Advances tick states to what they should be on the next tick.
-    pub fn advance_next_tick(&mut self) {
-        self.tick.values_mut().for_each(|s| *s = s.advance_next_frame());
+    /// System that advances tick states to what they should be on the next tick.
+    pub fn advance_next_tick(mut res: ResMut<Self>) where T: Send + Sync + 'static {
+        res.tick.values_mut().for_each(|s| *s = s.advance_next_frame());
+    }
+
+    /// Returns the frame state of the given button.
+    pub fn get_frame_state(&self, button: &T) -> InputTrackerButtonState {
+        self.frame.get(button).cloned().unwrap_or_default()
+    }
+
+    /// Returns the tick state of the given button.
+    pub fn get_tick_state(&self, button: &T) -> InputTrackerButtonState {
+        self.tick.get(button).cloned().unwrap_or_default()
     }
 }
 
