@@ -86,20 +86,20 @@ impl CursorInput {
         self.physical_delta * self.inverse_window_scale_factor
     }
 
-    /// Returns the current cursor position scaled so that 0,0 is the top left of the window and 1,1 is the bottom right.
+    /// Returns the current cursor position normalized to the window's size.
     /// 
     /// Values can be expected to be between 0..1 but may exceed this range if the cursor is moved outside of the window whilst a mouse-button is down.
-    pub fn get_current_clamped_position(&self) -> Option<DVec2> {
+    pub fn get_current_normalized_position(&self) -> Option<DVec2> {
         match self.hovered {
             true => Some(self.physical_position * self.inverse_window_dimensions),
             false => None,
         }
     }
 
-    /// Returns the delta movement of the cursor this frame scaled the same way as [`CursorInput::get_current_clamped_position`].
+    /// Returns the delta movement of the cursor this frame to the window's size.
     /// 
     /// Values can be expected to be between -1..1 but may exceed this range if the cursor is moved outside of the window whilst a mouse-button is down.
-    pub fn get_clamped_delta(&self) -> DVec2 {
+    pub fn get_normalized_delta(&self) -> DVec2 {
         self.physical_delta * self.inverse_window_dimensions
     }
 }
