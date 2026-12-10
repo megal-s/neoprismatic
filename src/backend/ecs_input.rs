@@ -96,7 +96,7 @@ impl CursorInput {
         }
     }
 
-    /// Returns the delta movement of the cursor this frame to the window's size.
+    /// Returns the delta movement of the cursor this frame normalized to the window's size.
     /// 
     /// Values can be expected to be between -1..1 but may exceed this range if the cursor is moved outside of the window whilst a mouse-button is down.
     pub fn get_normalized_delta(&self) -> DVec2 {
