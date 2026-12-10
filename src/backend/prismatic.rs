@@ -11,7 +11,7 @@ use hashbrown::HashMap;
 use parking_lot::Mutex;
 use winit::{application::ApplicationHandler, event::{KeyEvent, MouseButton, WindowEvent}, event_loop::ActiveEventLoop, keyboard::{KeyCode, PhysicalKey}, window::{Window, WindowAttributes, WindowId}};
 
-use crate::backend::{ecs_entity::{SyncEntityCounterpartsSystem, sync_entity_counterparts}, ecs_extract::{Extract, ExtractedWorld, ExtractionWorld}, ecs_input::{ButtonInput, CursorInput, InputTickSystems}, ecs_render::{ForceMainSurfaceReconfigure, LastMainSurfaceConfiguration, MainAdapter, MainDevice, MainQueue, MainSurface, MainSurfaceConfiguration, MainSurfaceConfigurationMutex, MainSurfaceLost, MainSurfaceTexture, MainSurfaceTextureManager, MainWindow, ReloadAssets, Render, RenderAppLabel, RenderSystems}, modloader::{ModLoadError, ModLoader, entry::ModLookupKey}, prismatic::ModLoaderTaskState::{EnabledReadMissing, EnabledReadPartiallyFailed, UnloadingModsFailed}, transform::{TransformSystems, apply_translation_attachments, compute_transform_affines}};
+use crate::backend::{ecs_entity::{DespawnedCounterparts, SyncEntityCounterpartsSystem, sync_entity_counterparts}, ecs_extract::{Extract, ExtractedWorld, ExtractionWorld}, ecs_input::{ButtonInput, CursorInput, InputTickSystems}, ecs_render::{ForceMainSurfaceReconfigure, LastMainSurfaceConfiguration, MainAdapter, MainDevice, MainQueue, MainSurface, MainSurfaceConfiguration, MainSurfaceConfigurationMutex, MainSurfaceLost, MainSurfaceTexture, MainSurfaceTextureManager, MainWindow, ReloadAssets, Render, RenderAppLabel, RenderSystems}, modloader::{ModLoadError, ModLoader, entry::ModLookupKey}, prismatic::ModLoaderTaskState::{EnabledReadMissing, EnabledReadPartiallyFailed, UnloadingModsFailed}, transform::{TransformSystems, apply_translation_attachments, compute_transform_affines}};
 
 /// The actual game itself.
 pub struct Prismatic {
@@ -586,6 +586,7 @@ fn initialize_bevy_app() -> BevyApp {
         .init_resource::<CursorInput>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<DespawnedCounterparts>()
         .add_systems(PostUpdate, (
             apply_translation_attachments.in_set(TransformSystems::ApplyTranslationAttachements),
             compute_transform_affines.in_set(TransformSystems::ComputeAffineTransforms),
@@ -644,6 +645,7 @@ fn initialize_bevy_app() -> BevyApp {
             ).chain(),
         )
         .init_resource::<MainSurfaceTextureManager>()
+        .init_resource::<DespawnedCounterparts>()
         .add_systems(Extract, sync_entity_counterparts.in_set(SyncEntityCounterpartsSystem))
         .add_systems(Render, (|world: &mut BevyWorld| {
             world.resource_scope(|world, mut schedules: Mut<Schedules>| {
