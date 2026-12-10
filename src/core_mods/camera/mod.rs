@@ -1,9 +1,12 @@
-use std::{marker::PhantomData, ops::Deref};
+use std::{marker::PhantomData, num::NonZeroU64, ops::Deref};
 
 use bevy_app::{App as BevyApp, Update};
-use bevy_ecs::{component::Component, query::With, resource::Resource, schedule::{IntoScheduleConfigs, SystemCondition, SystemSet, common_conditions::resource_changed}, system::{Query, Res, System}};
+use bevy_ecs::{change_detection::DetectChangesMut, component::Component, entity::Entity, lifecycle::RemovedComponents, query::{Changed, Or, With}, resource::Resource, schedule::{IntoScheduleConfigs, SystemCondition, SystemSet, common_conditions::resource_changed}, system::{Query, Res, ResMut, System}, world::{FromWorld, World}};
+use glam::{Mat4, camera::rh};
+use hashbrown::HashMap;
+use wgpu::util::DeviceExt;
 
-use crate::{backend::{ecs_render::{LastMainSurfaceConfiguration, MainSurfaceConfiguration}, identifier::IdStr, modloader::{ModLoaderContext, SemVer, entry::HardcodedModEntry}}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CAMERA, SOURCE}};
+use crate::{backend::{ecs_entity::{MainWorldEntity, RenderWorldReplicated}, ecs_extract::{Extract, Extracted, ExtractedMut}, ecs_render::{LastMainSurfaceConfiguration, MainDevice, MainQueue, MainSurfaceConfiguration, Render, RenderAppLabel, RenderSystems}, identifier::IdStr, modloader::{ModLoaderContext, SemVer, entry::HardcodedModEntry}, transform::{AffineTransform, ComputeAffineTransformOnChange, Transform}}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CAMERA, SOURCE}};
 
 pub const CORE_CAMERA_DETAILS: HardcodedModEntry = HardcodedModEntry {
     mod_id: IdStr::try_new_const(MOD_ID_CAMERA).unwrap(),
@@ -14,7 +17,7 @@ pub const CORE_CAMERA_DETAILS: HardcodedModEntry = HardcodedModEntry {
     name: "Prismatic Core: Camera",
     author: AUTHORS,
     credit: CREDIT,
-    description: Some("Adds controllable and attachable cameras to the game."),
+    description: Some("Adds cameras to the game."),
     icon: ICON,
     dependencies: &[],
     location: MOD_ID_CAMERA,
@@ -22,9 +25,13 @@ pub const CORE_CAMERA_DETAILS: HardcodedModEntry = HardcodedModEntry {
 
 pub fn on_load(_context: &ModLoaderContext, bevy_app: &mut BevyApp) -> anyhow::Result<()> {
     bevy_app
-        .add_systems(Update, UpdateAspectRatioOnSurfaceChange::<LastMainSurfaceConfiguration, MainSurfaceConfiguration>::update_changed_aspect_ratios());
+        .add_systems(Update, UpdateAspectRatioOnSurfaceChange::<LastMainSurfaceConfiguration, MainSurfaceConfiguration>::update_changed_aspect_ratios())
+        .sub_app_mut(RenderAppLabel)
+            .init_resource::<CameraBindGroup>()
+            .add_systems(Extract, extract_camera_view_projections.in_set(CameraExtractSystem))
+            .configure_sets(Render, CameraSystems::UpdateAspectRatios.in_set(RenderSystems::Prepare))
+            .add_systems(Render, update_camera_bind_group.run_if(resource_changed::<CameraBindGroup>).in_set(CameraSystems::UpdateAspectRatios));
     
-    println!("[{MOD_ID_CAMERA}] Loaded.");
     Ok(())
 }
 
@@ -33,6 +40,10 @@ pub enum CameraSystems {
     /// Updates the aspect ratio cameras with [`UpdateAspectRatioOnSurfaceChange`] to match their target surface.
     UpdateAspectRatios,
 }
+
+/// Extracts the previous frame's camera's from the main world.
+#[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub struct CameraExtractSystem;
 
 /// Marker component that indicates an entity should have it's [`Camera`]'s aspect ratio updated when its target surface changes.
 /// 
@@ -71,8 +82,25 @@ where
     }
 }
 
+/// Component used to indicate a camera should be used for the main display.
+#[derive(Component, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[require(Camera)]
+pub struct MainCamera {
+    /// Priority of this camera, lower is prioritized.
+    /// 
+    /// Defaults to `100`.
+    pub priority: u32,
+}
+
+impl Default for MainCamera {
+    fn default() -> Self {
+        Self { priority: 100 }
+    }
+}
+
 /// 3D perspective camera component.
 #[derive(Component, Clone, Debug)]
+#[require(RenderWorldReplicated, AffineTransform)]
 pub struct Camera {
     /// The field of view on the y axis, in radians.
     pub fov_y_radians: f32,
@@ -93,4 +121,157 @@ impl Default for Camera {
             z_far: 10000., 
         }
     }
+}
+
+#[derive(Resource, Debug)]
+pub struct CameraBindGroup {
+    /// Lookup of camera entities to view projections & buffer indexes.
+    pub lookup: HashMap<MainWorldEntity, (Mat4, Option<usize>)>,
+
+    /// Alignment of each entry within the buffer.
+    pub alignment: wgpu::BufferAddress,
+    /// Buffer holding all camera view projections.
+    pub buffer: wgpu::Buffer,
+    /// Layout used for the bind group.
+    pub layout: wgpu::BindGroupLayout,
+    pub bind_group: wgpu::BindGroup,
+}
+
+impl CameraBindGroup {
+    /// How many entries we should grow the buffer by if it's too small.
+    pub const SIZE_INCREMENT: wgpu::BufferAddress = 8;
+
+    /// Buffer usages used for the bind group's buffer.
+    pub const BUFFER_USAGES: wgpu::BufferUsages = wgpu::BufferUsages::UNIFORM.union(wgpu::BufferUsages::COPY_DST);
+}
+
+impl FromWorld for CameraBindGroup {
+    fn from_world(world: &mut World) -> Self {
+        let main_device = world.resource::<MainDevice>();
+        
+        let layout = main_device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("CameraBindGroup::layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer { 
+                    ty: wgpu::BufferBindingType::Uniform, 
+                    has_dynamic_offset: true, 
+                    min_binding_size: None, 
+                },
+                count: None,
+            }],
+        });
+
+        let main_device_limits = main_device.limits();
+        let alignment = (size_of::<Mat4>() as wgpu::BufferAddress).max(main_device_limits.min_uniform_buffer_offset_alignment as wgpu::BufferAddress);
+        let size = (8 * alignment).min(main_device_limits.max_uniform_buffer_binding_size);
+        let buffer = main_device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("CameraBindGroup::buffer"),
+            size,
+            usage: Self::BUFFER_USAGES,
+            mapped_at_creation: false,
+        });
+
+        let bind_group = main_device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("CameraBindGroup::bind_group"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &buffer,
+                    offset: 0,
+                    size: NonZeroU64::new(size),
+                }),
+            }],
+        });
+
+        Self {
+            lookup: HashMap::new(),
+            alignment,
+            buffer,
+            layout,
+            bind_group,
+        }
+    }
+}
+
+/// Extracts [`Camera`]'s and builds view projections from the main world.
+#[expect(clippy::type_complexity)]
+pub fn extract_camera_view_projections(
+    mut camera_bind_group: ResMut<CameraBindGroup>,
+    main_world_cameras: Extracted<Query<(Entity, &Camera, &AffineTransform), Or<(Changed<Camera>, Changed<AffineTransform>)>>>,
+    mut removed_main_world_cameras: ExtractedMut<RemovedComponents<Camera>>,
+) {
+    removed_main_world_cameras.read().for_each(|main_world_entity| { camera_bind_group.lookup.remove(&MainWorldEntity(main_world_entity)); });
+    main_world_cameras.iter().for_each(|(main_world_entity, camera, transform)| {
+        let proj = rh::proj::directx::perspective(camera.fov_y_radians, camera.aspect_ratio, camera.z_near, camera.z_far);
+        let view = Mat4::from(transform.inverse());
+        camera_bind_group.lookup.insert(MainWorldEntity(main_world_entity), (
+            proj * view, 
+            None,
+        ));
+    });
+}
+
+/// Writes the contents of [`CameraBindGroup::lookup`] to [`CameraBindGroup::buffer`] and updates the bind group if neccessary.
+pub fn update_camera_bind_group(
+    mut camera_bind_group: ResMut<CameraBindGroup>,
+    main_device: Res<MainDevice>,
+    main_queue: Res<MainQueue>,
+) {
+    if camera_bind_group.lookup.is_empty() {
+        return;
+    }
+    let camera_bind_group = camera_bind_group.bypass_change_detection();
+
+    let main_device_limits = main_device.limits();
+    let alignment = (size_of::<Mat4>() as wgpu::BufferAddress).max(main_device_limits.min_uniform_buffer_offset_alignment as wgpu::BufferAddress);
+    camera_bind_group.alignment = alignment;
+    if camera_bind_group.buffer.size() >= (alignment * camera_bind_group.lookup.len() as wgpu::BufferAddress).min(main_device_limits.max_uniform_buffer_binding_size) {
+        let max_index = camera_bind_group.buffer.size() / alignment;
+        let mut bytes = vec![0; (max_index * alignment) as usize];
+        camera_bind_group.lookup.values_mut().enumerate().for_each(|(i, (view_proj, buffer_index))| {
+            if i > max_index as usize {
+                *buffer_index = None;
+                return;
+            }
+            *buffer_index = Some(i);
+            let first_index = i * alignment as usize;
+            bytes[first_index..(first_index + size_of::<Mat4>())].copy_from_slice(bytemuck::bytes_of(view_proj));
+        });
+        main_queue.write_buffer(&camera_bind_group.buffer, 0, &bytes);
+        return;
+    }
+    
+    let new_buffer_size = (alignment * (camera_bind_group.lookup.len() as wgpu::BufferAddress).next_multiple_of(CameraBindGroup::SIZE_INCREMENT)).min(main_device_limits.max_uniform_buffer_binding_size);
+    let max_index = new_buffer_size / alignment;
+    let mut bytes = vec![0; new_buffer_size as usize];
+    camera_bind_group.lookup.values_mut().enumerate().for_each(|(i, (view_proj, buffer_index))| {
+        if i > max_index as usize {
+            *buffer_index = None;
+            return;
+        }
+        *buffer_index = Some(i);
+        let first_index = i * alignment as usize;
+        bytes[first_index..(first_index + size_of::<Mat4>())].copy_from_slice(bytemuck::bytes_of(view_proj));
+    });
+    camera_bind_group.buffer = main_device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("CameraBindGroup::buffer"),
+        contents: &bytes,
+        usage: CameraBindGroup::BUFFER_USAGES,
+    });
+
+    camera_bind_group.bind_group = main_device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("CameraBindGroup::bind_group"),
+        layout: &camera_bind_group.layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &camera_bind_group.buffer,
+                offset: 0,
+                size: NonZeroU64::new(new_buffer_size),
+            }),
+        }],
+    });
 }

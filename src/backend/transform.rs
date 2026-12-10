@@ -61,11 +61,15 @@ impl From<AffineTransform> for Transform {
 }
 
 /// 3D affine transformation component.
+/// 
+/// Consider using [`ComputeAffineTransformOnChange`] if this will be derived from a [`Transform`] on the same entity.
 #[derive(Component, Clone, Copy, PartialEq, Default, Debug, Deref, DerefMut)]
 pub struct AffineTransform(pub Affine3A);
 
 impl AffineTransform {
-    /// Extracts `translation`, `rotation` and `scale` from this to create a standard transform.
+    /// Extracts this's `translation`, `rotation` to create a standard transform.
+    /// 
+    /// Because [`Transform`] does not support scale, it will be lost in the conversion.
     pub fn into_transform(self) -> Transform {
         let (_, r, t) = self.to_scale_rotation_translation();
         Transform { translation: t, rotation: r }

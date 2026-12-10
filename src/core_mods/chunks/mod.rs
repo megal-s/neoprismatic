@@ -18,7 +18,7 @@ pub const CORE_CHUNKS_DETAILS: HardcodedModEntry = HardcodedModEntry {
     name: "Prismatic Core: Chunks",
     author: AUTHORS,
     credit: CREDIT,
-    description: Some("Adds chunk block functionality to the game."),
+    description: Some("Adds chunk & block functionality to the game."),
     icon: ICON,
     dependencies: &[
         // Required to render chunks.
