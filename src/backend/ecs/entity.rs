@@ -3,7 +3,7 @@
 use bevy_ecs::{component::Component, entity::Entity, lifecycle::HookContext, query::{With, Without}, resource::Resource, schedule::SystemSet, system::{Commands, Query, ResMut}, world::DeferredWorld};
 use neoprismatic_proc_macro::Deref;
 
-use crate::backend::ecs_extract::{Extracted, ExtractedMut};
+use crate::backend::ecs::extract::{Extracted, ExtractedMut};
 
 /// Syncs entity counterparts.
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
@@ -114,18 +114,30 @@ impl From<MainWorldCounterpart> for Entity {
 
 /// Private resource used to track entity counterparts that need to be removed/updated in response to an entity being despawned whilst still having a HiddenCounterpart.
 #[derive(Resource, Default, Debug)]
-pub(super) struct DespawnedCounterparts(pub Vec<Entity>);
+pub(crate) struct DespawnedCounterparts(pub Vec<Entity>);
 
 /// Private component used to hold a duplicate of the render/main world entity held by [`RenderWorldCounterpart`]/[`MainWorldCounterpart`].
 #[derive(Component, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub(super) struct HiddenCounterpart(pub Entity); // TODO: on_despawn hook
+#[component(on_despawn)]
+pub(crate) struct HiddenCounterpart(pub Entity);
+
+impl HiddenCounterpart {
+    /// Component on_despawn lifecycle hook. Ensures counterparts are updated correctly when an entity holding a [`HiddenCounterpart`] is despawned.
+    pub fn on_despawn(mut world: DeferredWorld, context: HookContext) {
+        if let Ok(entity_ref) = world.get_entity(context.entity)
+        && let Some(hidden_counterpart_entity) = entity_ref.get::<Self>().map(|c| c.0) 
+        && let Some(mut despawned_counterparts) = world.get_resource_mut::<DespawnedCounterparts>() {
+            despawned_counterparts.0.push(hidden_counterpart_entity);
+        }
+    }
+}
 
 /// Syncs main/render world counterparts.
 /// 
-/// Because [`HiddenCounterpart`] is pub(super) this must be too.
+/// Because [`HiddenCounterpart`] is pub(crate) this must be too.
 #[expect(clippy::type_complexity)]
 #[expect(clippy::too_many_arguments)]
-pub(super) fn sync_entity_counterparts(
+pub(crate) fn sync_entity_counterparts(
     mut render_world_commands: Commands,
     render_world_removed: Query<&HiddenCounterpart, Without<MainWorldCounterpart>>,
     mut render_world_despawned: ResMut<DespawnedCounterparts>,

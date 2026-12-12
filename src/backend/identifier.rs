@@ -4,9 +4,11 @@ use core::fmt;
 
 use neoprismatic_proc_macro::Deref;
 use serde::{Deserialize, Serialize};
+use serde_with::SerializeDisplay;
 
 /// Identifier string with split namespace and path.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(SerializeDisplay, Deserialize, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[serde(try_from = "String")]
 pub struct Id {
     pub namespace: IdString,
     pub path: IdString,
@@ -60,6 +62,14 @@ impl Id {
 impl From<IdRef<'_>> for Id {
     fn from(value: IdRef<'_>) -> Self {
         value.to_id()
+    }
+}
+
+impl TryFrom<String> for Id {
+    type Error = IdParseStringError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::try_new_from_str(&value)
     }
 }
 
@@ -275,6 +285,146 @@ impl fmt::Display for IdStr<'_> {
     }
 }
 
+/// Type used to prefix an arbitrary string with a namespace.
+/// 
+/// Like an [`Id`] but we only care that what namespace it belongs to is valid.
+#[derive(SerializeDisplay, Deserialize, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[serde(try_from = "String")]
+pub struct NamespacedString {
+    pub namespace: IdString,
+    pub value: String,
+}
+
+impl NamespacedString {
+    /// Creates a new namespaced string.
+    pub fn new(namespace: IdString, value: String) -> Self {
+        Self {
+            namespace,
+            value,
+        }
+    }
+
+    /// Attempts to create a new namespaced string.
+    pub fn try_new<N, E>(namespace: N, value: String) -> Result<Self, E> 
+    where 
+        N: TryInto<IdString, Error = E>, {
+        Ok(Self::new(namespace.try_into()?, value))
+    }
+
+    /// Attempts to create a new namespaced string from the given string.
+    pub fn try_new_from_str(namespaced_string: &str) -> Result<Self, NamespacedStringParseStringError> {
+        let Some((namespace, value)) = namespaced_string.split_once(':') else {
+            return Err(NamespacedStringParseStringError::NoSplit);
+        };
+
+        Self::try_new(namespace.to_string(), value.to_string()).map_err(NamespacedStringParseStringError::from)
+    }
+
+    /// Returns a reference to this as an [`NamespacedStr`].
+    pub fn as_ref(&self) -> NamespacedStringRef<'_> {
+        NamespacedStringRef { 
+            namespace: self.namespace.as_ref(), 
+            value: &self.value, 
+        }
+    }
+}
+
+impl From<Id> for NamespacedString {
+    fn from(value: Id) -> Self {
+        Self::new(value.namespace, value.path.0)
+    }
+}
+
+impl From<NamespacedStringRef<'_>> for NamespacedString {
+    fn from(value: NamespacedStringRef<'_>) -> Self {
+        value.to_namespaced_string()
+    }
+}
+
+impl TryFrom<String> for NamespacedString {
+    type Error = NamespacedStringParseStringError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::try_new_from_str(&value)
+    }
+}
+
+impl TryFrom<&'_ str> for NamespacedString {
+    type Error = NamespacedStringParseStringError;
+
+    fn try_from(value: &'_ str) -> Result<Self, Self::Error> {
+        Self::try_new_from_str(value)
+    }
+}
+
+impl fmt::Display for NamespacedString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.namespace, self.value)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct NamespacedStringRef<'a> {
+    pub namespace: IdStr<'a>,
+    pub value: &'a str,
+}
+
+impl<'a> NamespacedStringRef<'a> {
+    /// Creates a new identifier reference.
+    pub const fn new(namespace: IdStr<'a>, value: &'a str) -> Self {
+        Self {
+            namespace,
+            value,
+        }
+    }
+
+    /// Attempts to create a new namespaced string reference.
+    pub fn try_new<N, E>(namespace: N, value: &'a str) -> Result<Self, E> 
+    where 
+        N: TryInto<IdStr<'a>, Error = E>, {
+        Ok(Self::new(namespace.try_into()?, value))
+    }
+
+    /// Attempts to create a new namespaced string reference.
+    /// 
+    /// Similar to [`try_new`](Self::try_new) but designed to work in a const context.
+    pub const fn try_new_const(namespace: &'a str, value: &'a str) -> Option<Self> {
+        let Some(namespace) = IdStr::try_new_const(namespace) else {
+            return None;
+        };
+        Some(Self {
+            namespace,
+            value,
+        })
+    }
+    
+    /// Converts this into a [`NamespacedString`].
+    pub fn to_namespaced_string(&self) -> NamespacedString {
+        NamespacedString {
+            namespace: self.namespace.to_id_string(),
+            value: self.value.to_owned(),
+        }
+    }
+}
+
+impl<'a> From<IdRef<'a>> for NamespacedStringRef<'a> {
+    fn from(value: IdRef<'a>) -> Self {
+        Self::new(value.namespace, value.path.0)
+    }
+}
+
+impl<'a> From<&'a NamespacedString> for NamespacedStringRef<'a> {
+    fn from(value: &'a NamespacedString) -> Self {
+        value.as_ref()
+    }
+} 
+
+impl fmt::Display for NamespacedStringRef<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.namespace, self.value)
+    }
+}
+
 /// Error thrown while parsing an [`Id`].
 #[derive(thiserror::Error, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IdParseError<N, P> {
@@ -310,4 +460,15 @@ pub enum IdStringParseError {
     Empty,
     #[error("string contained one or more invalid character, valid characters are a-z, 0-9, and _")]
     InvalidCharacter,
+}
+
+/// Error thrown while parsing an [`NamespacedString`] from a [`str`].
+#[derive(thiserror::Error, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NamespacedStringParseStringError {
+    /// Splitting the string returned 0 or 1 substring.
+    #[error("string had 0 \':\' characters")]
+    NoSplit,
+    /// Encountered error while parsing namespace and/or path.
+    #[error("{0}")]
+    NamespaceError(#[from] IdStringParseError)
 }

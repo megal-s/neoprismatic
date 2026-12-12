@@ -1,17 +1,17 @@
 //! Types and functions responsible for actually running the game's skeleton.
 
-use std::{mem, path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering}}};
+use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
-use bevy_app::{App as BevyApp, FixedPostUpdate, PluginsState, PostStartup, PostUpdate, PreStartup, Startup, SubApp as BevySubApp, TaskPoolOptions, TaskPoolPlugin, TaskPoolThreadAssignmentPolicy};
-use bevy_ecs::{schedule::{IntoScheduleConfigs, Schedule, ScheduleBuildSettings, ScheduleLabel, Schedules, SystemCondition, common_conditions::{not, resource_exists}}, system::Res, world::{Mut, World as BevyWorld}};
+use bevy_app::{App as BevyApp, FixedPostUpdate, PluginsState, PostUpdate, SubApp as BevySubApp, TaskPoolOptions, TaskPoolPlugin, TaskPoolThreadAssignmentPolicy};
+use bevy_ecs::{change_detection::DetectChanges, schedule::{IntoScheduleConfigs, Schedule, ScheduleBuildSettings, ScheduleLabel, Schedules, SystemCondition, common_conditions::{not, resource_exists}}, system::Res, world::{Mut, World as BevyWorld}};
 use bevy_tasks::{IoTaskPool, Task};
 use bevy_time::TimePlugin;
 use glam::DVec2;
 use hashbrown::HashMap;
 use parking_lot::Mutex;
-use winit::{application::ApplicationHandler, event::{KeyEvent, MouseButton, WindowEvent}, event_loop::ActiveEventLoop, keyboard::{KeyCode, PhysicalKey}, window::{Window, WindowAttributes, WindowId}};
+use winit::{application::ApplicationHandler, event::{KeyEvent, MouseButton, WindowEvent}, event_loop::ActiveEventLoop, keyboard::{KeyCode, PhysicalKey}, window::{Fullscreen, Window, WindowAttributes, WindowId}};
 
-use crate::backend::{ecs_entity::{DespawnedCounterparts, SyncEntityCounterpartsSystem, sync_entity_counterparts}, ecs_extract::{Extract, ExtractedWorld, ExtractionWorld}, ecs_input::{ButtonInput, CursorInput, InputTickSystems}, ecs_render::{ForceMainSurfaceReconfigure, LastMainSurfaceConfiguration, MainAdapter, MainDevice, MainQueue, MainSurface, MainSurfaceConfiguration, MainSurfaceConfigurationMutex, MainSurfaceLost, MainSurfaceTexture, MainSurfaceTextureManager, MainWindow, ReloadAssets, Render, RenderAppLabel, RenderSystems}, modloader::{ModLoadError, ModLoader, entry::ModLookupKey}, prismatic::ModLoaderTaskState::{EnabledReadMissing, EnabledReadPartiallyFailed, UnloadingModsFailed}, transform::{TransformSystems, apply_translation_attachments, compute_transform_affines}};
+use crate::backend::{ecs::{entity::{DespawnedCounterparts, SyncEntityCounterpartsSystem, sync_entity_counterparts}, extract::{Extract, Extracted, ExtractionWorld, run_schedule_in_render_world_with_extract}, input::{ButtonInput, CursorInput, InputTickSystems}, render::{ForceMainSurfaceReconfigure, InitializeAssets, LastMainSurfaceConfiguration, MainAdapter, MainDevice, MainQueue, MainSurface, MainSurfaceConfiguration, MainSurfaceConfigurationMutex, MainSurfaceLost, MainSurfaceTexture, MainSurfaceTextureManager, MainWindow, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, modloader::{ModLoadError, ModLoader, ecs::ModLoadingCompleted, entry::ModLookupKey}, prismatic::ModLoaderTaskState::{EnabledReadMissing, EnabledReadPartiallyFailed, UnloadingModsFailed}, settings::{Settings, SettingsAccess, SettingsExtractSystem, extract_settings}, transform::{TransformSystems, apply_translation_attachments, compute_transform_affines}};
 
 /// The actual game itself.
 pub struct Prismatic {
@@ -99,6 +99,12 @@ pub struct GpuState {
 }
 
 impl GpuState {
+    pub const MAIN_GPU_STATE_FEATURES: wgpu::Features = 
+        wgpu::Features::INDIRECT_FIRST_INSTANCE
+        .union(wgpu::Features::TEXTURE_BINDING_ARRAY)
+        .union(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY)
+        .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
+
     pub fn new(window: Arc<Window>, required_features: wgpu::Features) -> anyhow::Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN | wgpu::Backends::DX12,
@@ -122,6 +128,7 @@ impl GpuState {
                 max_storage_buffer_binding_size: adapter_limits.max_storage_buffer_binding_size,
                 min_uniform_buffer_offset_alignment: adapter_limits.min_uniform_buffer_offset_alignment,
                 min_storage_buffer_offset_alignment: adapter_limits.min_storage_buffer_offset_alignment,
+                max_binding_array_elements_per_shader_stage: adapter_limits.max_binding_array_elements_per_shader_stage,
                 ..wgpu::Limits::defaults()
             },
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
@@ -277,16 +284,47 @@ impl ApplicationHandler<()> for Prismatic {
             return;
         }
 
+        let settings = Settings::read(&self.root_dir);
+
         if self.main_window_state.window.is_none() {
-            let window = Arc::new(event_loop.create_window(WindowAttributes::default().with_title("Prismatic")).expect("[Prismatic] Failed to create main window"));
+            let mut window_attributes = WindowAttributes::default().with_title("Prismatic");
+            if settings.render.fullscreen {
+                window_attributes = window_attributes.with_fullscreen(Some( 
+                    match event_loop.primary_monitor().or_else(|| event_loop.available_monitors().next()) {
+                        Some(monitor_handle) => match monitor_handle.video_modes().next() {
+                            Some(video_mode_handle) => Fullscreen::Exclusive(video_mode_handle),
+                            None => Fullscreen::Borderless(Some(monitor_handle)),
+                        },
+                        None => Fullscreen::Borderless(None),
+                    }
+                ))
+            }
+            let window = Arc::new(event_loop.create_window(window_attributes).expect("[Prismatic] Failed to create main window"));
             self.main_window_state.window = Some(window.clone());
-            self.main_window_state.gpu_state = Some(GpuState::new(window, wgpu::Features::empty()).expect("[Prismatic] Failed to create gpu state for main window"));
+            // TODO: consider allowing users to specify additional features via run args or else some sorta settings menu (settings menu would be preferred since its more user friendly).
+            self.main_window_state.gpu_state = Some(GpuState::new(window, GpuState::MAIN_GPU_STATE_FEATURES).expect("[Prismatic] Failed to create gpu state for main window"));
+        };
+
+        match self.bevy_app.as_mut() {
+            Some(bevy_app) => {
+                if let Some(render_app) = bevy_app.get_sub_app_mut(RenderAppLabel) {
+                    render_app.insert_resource(SettingsAccess(settings.clone()));
+                }
+                bevy_app.insert_resource(settings);
+            },
+            None => {
+                let mut bevy_app = initialize_bevy_app();
+                bevy_app
+                    .insert_resource(settings.clone())
+                    .sub_app_mut(RenderAppLabel)
+                        .insert_resource(SettingsAccess(settings));
+                self.bevy_app = Some(bevy_app);
+                share_window_to_bevy_app(self.bevy_app.as_mut(), &self.main_window_state, true);
+            },
         }
 
         if self.bevy_app.is_none() {
-            self.bevy_app = Some(initialize_bevy_app());
-            share_window_to_bevy_app(self.bevy_app.as_mut(), &self.main_window_state, true);
-        }
+        };
     }
 
     fn new_events(&mut self, _event_loop: &ActiveEventLoop, _cause: winit::event::StartCause) {
@@ -555,6 +593,8 @@ impl ApplicationHandler<()> for Prismatic {
 }
 
 fn initialize_bevy_app() -> BevyApp {
+    // TODO: consider replacing BevyApp::new with BevyApp::empty and manually setting things up.
+    // Consider replacing bevy's main schedule
     let mut bevy_app = BevyApp::new();
     bevy_app
         .add_plugins((TimePlugin, TaskPoolPlugin { task_pool_options: TaskPoolOptions {
@@ -581,6 +621,8 @@ fn initialize_bevy_app() -> BevyApp {
             },
             ..Default::default()
         }}))
+        .add_schedule(Schedule::new(ModLoadingCompleted))
+        .add_schedule(Schedule::new(InitializeAssets))
         .add_schedule(Schedule::new(ReloadAssets))
         .init_resource::<ExtractionWorld>()
         .init_resource::<CursorInput>()
@@ -607,31 +649,14 @@ fn initialize_bevy_app() -> BevyApp {
         });
     render_app.update_schedule = Some(Render.intern());
 
-    let mut first_run = true;
     render_app.set_extract(move |main_world, render_world| {
-        if first_run {
-            render_world.run_schedule(PreStartup);
-            render_world.run_schedule(Startup);
-            render_world.run_schedule(PostStartup);
-            first_run = false;
-        }
-
-        let dummy_world = main_world.remove_resource::<ExtractionWorld>().unwrap().0;
-        let taken_main_world = mem::replace(main_world, dummy_world);
-        render_world.insert_resource(ExtractedWorld(taken_main_world));
-
-        render_world.run_schedule(Extract);
-
-        let taken_main_world = render_world.remove_resource::<ExtractedWorld>().unwrap().0;
-        let dummy_world = mem::replace(main_world, taken_main_world);
-        main_world.insert_resource(ExtractionWorld(dummy_world));
+        run_schedule_in_render_world_with_extract(main_world, render_world, Extract);
     });
 
     render_app
         .add_schedule(extract_schedule)
-        .add_schedule(Schedule::new(PreStartup))
-        .add_schedule(Schedule::new(Startup))
-        .add_schedule(Schedule::new(PostStartup))
+        .add_schedule(Schedule::new(ModLoadingCompleted))
+        .add_schedule(Schedule::new(InitializeAssets))
         .add_schedule(Schedule::new(ReloadAssets))
         .add_schedule(Schedule::new(Render))
         .configure_sets(
@@ -646,7 +671,10 @@ fn initialize_bevy_app() -> BevyApp {
         )
         .init_resource::<MainSurfaceTextureManager>()
         .init_resource::<DespawnedCounterparts>()
-        .add_systems(Extract, sync_entity_counterparts.in_set(SyncEntityCounterpartsSystem))
+        .add_systems(Extract, (
+            sync_entity_counterparts.in_set(SyncEntityCounterpartsSystem),
+            extract_settings.run_if(|res: Extracted<Res<Settings>>| res.is_changed()).in_set(SettingsExtractSystem),
+        ))
         .add_systems(Render, (|world: &mut BevyWorld| {
             world.resource_scope(|world, mut schedules: Mut<Schedules>| {
                 schedules

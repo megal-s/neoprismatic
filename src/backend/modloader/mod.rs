@@ -1,14 +1,14 @@
-use std::{fmt::Display, fs::{self, File}, io::ErrorKind, path::PathBuf};
+use std::{fmt::Display, fs::{self, File}, io::ErrorKind, path::PathBuf, sync::Arc};
 
-use bevy_app::App as BevyApp;
-use bevy_ecs::resource::Resource;
+use bevy_app::{App as BevyApp, AppLabel, SubApps};
 use hashbrown::{HashMap, HashSet, hash_map::Entry};
 use serde::{Deserialize, Serialize};
 use serde_with::SerializeDisplay;
 
-use crate::{backend::{ecs_render::RenderAppLabel, modloader::entry::{ModDependency, ModEntry, ModLookupKey, VersionlessModLookupKey}}, core_mods::{self, HARDCODED_MODS}};
+use crate::{backend::{ecs::{extract::run_schedule_in_render_world_with_extract, render::{InitializeAssets, RenderAppLabel}}, modloader::{ecs::{LoadedModEntries, ModLoadingCompleted, SharedLoadedModEntries}, entry::{ModDependency, ModEntry, ModLookupKey, VersionlessModLookupKey}}}, core_mods::{self, HARDCODED_MODS}};
 
 pub mod entry;
+pub mod ecs;
 
 #[derive(Debug)]
 pub struct ModLoader {
@@ -288,49 +288,37 @@ impl ModLoader {
         // TODO: load non hardcoded here
 
         self.loaded_mods = context.loading_mods.iter().map(|loading| loading.index).collect();
-        let loaded_mod_entries = LoadedModEntries { version_lookup };
-        if let Some(render_app) = bevy_app.get_sub_app_mut(RenderAppLabel) {
-            render_app.insert_resource(loaded_mod_entries.clone());
-        }
-        bevy_app.insert_resource(loaded_mod_entries);
-
-        Ok(())
-    }
-}
-
-/// Resource for looking up loaded version(s) of a mod.
-#[derive(Resource, Clone, Default, Debug)]
-#[component(immutable)]
-pub struct LoadedModEntries {
-    pub version_lookup: HashMap<VersionlessModLookupKey, SharedLookupResult<SemVer>>,
-}
-
-impl LoadedModEntries {
-    /// Returns true if a compatible version of the given dependency is loaded.
-    pub fn is_dependency_loaded(&self, dependency: &ModDependency) -> bool {
-        let Some(shared) = self.version_lookup.get(&dependency.versionless_lookup_key()) else {
-            return false;
+        let mut loaded_mod_entries = LoadedModEntries { 
+            full_lookup: HashMap::with_capacity(self.loaded_mods.len()), 
+            partial_lookup: HashMap::new(), 
+            entries: context.loading_mods.into_iter().map(|loading| loading.entry).collect(), 
         };
-        match shared {
-            SharedLookupResult::Single(version) => dependency.mod_version.is_compatible(*version),
-            SharedLookupResult::SharedId(items) => items.iter().any(|version| dependency.mod_version.is_compatible(*version)),
-        }
-    }
+        loaded_mod_entries.entries.iter().enumerate().for_each(|(index, entry)| {
+            loaded_mod_entries.full_lookup.insert(entry.lookup_key(), index);
+            match loaded_mod_entries.partial_lookup.entry(entry.versionless_lookup_key()) {
+                Entry::Occupied(mut occupied_entry) => occupied_entry.get_mut().push(index),
+                Entry::Vacant(vacant_entry) => { vacant_entry.insert(SharedLookupResult::Single(index)); },
+            }
+        });
+        let shared_loaded_mod_entries = SharedLoadedModEntries(Arc::new(loaded_mod_entries));
 
-    /// Returns the highest compatible loaded version of the given dependency.
-    pub fn get_highest_compatible_dependency_version(&self, dependency: &ModDependency) -> Option<SemVer> {
-        match self.version_lookup.get(&dependency.versionless_lookup_key())? {
-            SharedLookupResult::Single(version) => if dependency.mod_version.is_compatible(*version) { Some(*version) } else { None },
-            SharedLookupResult::SharedId(items) => {
-                let mut highest = None;
-                for version in items {
-                    if dependency.mod_version.is_compatible(*version) && highest.is_none_or(|hv| hv < *version) {
-                        highest = Some(*version);
-                    }
-                }
-                highest
+        let SubApps { main, sub_apps } = bevy_app.sub_apps_mut();
+        main.insert_resource(shared_loaded_mod_entries.clone());
+        main.world_mut().run_schedule(ModLoadingCompleted);
+        match sub_apps.get_mut(&RenderAppLabel.intern()) {
+            Some(render_app) => {
+                render_app.insert_resource(shared_loaded_mod_entries);
+                run_schedule_in_render_world_with_extract(main.world_mut(), render_app.world_mut(), ModLoadingCompleted);
+
+                main.world_mut().run_schedule(InitializeAssets);
+                run_schedule_in_render_world_with_extract(main.world_mut(), render_app.world_mut(), InitializeAssets);
+            },
+            None => {
+                main.world_mut().run_schedule(InitializeAssets);
             },
         }
+        
+        Ok(())
     }
 }
 
@@ -383,27 +371,49 @@ pub enum SharedLookupResult<T> {
     SharedId(Vec<T>),
 }
 
-impl<T: Copy> SharedLookupResult<T> {
-    pub fn push(&mut self, value: T) {
+impl<T> SharedLookupResult<T> {
+    /// Pushes a value, converting this to `SharedId` if it was previously `Single`.
+    pub fn push(&mut self, value: T) where T: Copy {
         match self {
             Self::Single(first) => *self = Self::SharedId(vec![*first, value]),
             Self::SharedId(items) => items.push(value),
         }
     }
 
-    pub fn any<F: Fn(&T) -> bool>(&self, condition: F) -> bool {
+    /// True if any values return true.
+    pub fn any<F: Fn(&T) -> bool>(&self, condition: F) -> bool
+    where T: Copy {
         match self {
-            SharedLookupResult::Single(value) => condition(value),
-            SharedLookupResult::SharedId(items) => items.iter().any(condition),
+            Self::Single(value) => condition(value),
+            Self::SharedId(items) => items.iter().any(condition),
         }
     }
 
-    // pub fn len(&self) -> usize {
-    //     match self {
-    //         SharedLookupResult::Single(_) => 1,
-    //         SharedLookupResult::SharedId(items) => items.len(),
-    //     }
-    // }
+    /// Maps values held by this result.
+    pub fn map<U, F: FnMut(&T) -> U>(&self, mut func: F) -> SharedLookupResult<U> {
+        match self {
+            Self::Single(value) => SharedLookupResult::Single(func(value)),
+            Self::SharedId(items) => SharedLookupResult::SharedId(items.iter().map(func).collect()),
+        }
+    }
+
+    /// Filters and maps values held by this result.
+    /// 
+    /// In the case that no values remain this will return None.
+    pub fn filter_map<U, F: FnMut(&T) -> Option<U>>(&self, mut func: F) -> Option<SharedLookupResult<U>> {
+        match self {
+            Self::Single(value) => Some(SharedLookupResult::Single(func(value)?)),
+            Self::SharedId(items) => {
+                let filtered: Vec<U> = items.iter().filter_map(func).collect();
+                match filtered.len() {
+                    0 => None,
+                    // TODO: there's probably a better way of getting the first element out of this vector.
+                    1 => Some(SharedLookupResult::Single(filtered.into_iter().next().unwrap())),
+                    _ => Some(SharedLookupResult::SharedId(filtered)),
+                }
+            },
+        }
+    }
 }
 
 #[derive(SerializeDisplay, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Debug)]

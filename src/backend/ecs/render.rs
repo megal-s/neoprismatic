@@ -13,7 +13,17 @@ use winit::window::Window;
 #[derive(AppLabel, Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub struct RenderAppLabel;
 
-/// Schedule run every time assets are reloaded (as well as initial load).
+/// Schedule run the first time assets are loaded, after [`ModLoadingCompleted`](crate::backend::modloader::ecs::ModLoadingCompleted).
+/// 
+/// This will be called on the main world, then the render world.<br>
+/// When this is run on the render world, all system params normally exclusive to [`Extract`](crate::backend::ecs::extract::Extract) will be available.
+#[derive(ScheduleLabel, Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub struct InitializeAssets;
+
+/// Schedule run every time assets are reloaded (excluding initialization, see [`InitializeAssets`]).
+/// 
+/// This will be called on the main world, then the render world.
+/// When this is run on the render world, all system params normally exclusive to [`Extract`](crate::backend::ecs::extract::Extract) will be available.
 #[derive(ScheduleLabel, Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub struct ReloadAssets;
 
@@ -24,7 +34,7 @@ pub struct Render;
 /// System set used to split [`Render`] into multiple stages.
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum RenderSystems {
-    /// Applies commands enqueued during [`Extract`](crate::backend::ecs_extract::Extract).
+    /// Applies commands enqueued during [`Extract`](crate::backend::ecs::extract::Extract).
     ApplyExtractCommands,
     Prepare,
     Draw,

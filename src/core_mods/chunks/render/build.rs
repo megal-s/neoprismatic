@@ -1,5 +1,5 @@
 use bitflags::bitflags_match;
-use glam::{U8Vec2, U8Vec3, USizeVec3};
+use glam::{U8Vec2, U8Vec3, U16Vec4, USizeVec3};
 
 use crate::{axis::{IAxis, IAxisFlags, UAxis, UAxisFlags}, core_mods::chunks::{ChunkContents, LENGTH, LENGTH_SQ, PADDED_LENGTH, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockModelLookup, BlockRenderData, SharedBlockModelLookup, SharedBlockQuadStore}, position::{ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}}};
 
@@ -188,7 +188,7 @@ impl ChunkMesh {
                         Some(model) => model,
                         None => {
                             eprintln!("Missing model for meshed face ({face_index}) at chunk contents index {block_index}, falling back to \"missing\" model");
-                            context.model_lookup.lookup(&BlockModelLookup::MISSING.into()).expect("Fallback model doesn't exist within BlockModelLookup?")
+                            &BlockModelLookup::get_generic()
                         },
                     };
 
@@ -201,7 +201,8 @@ impl ChunkMesh {
                     for (part, quad) in model.parts[range].iter().filter_map(|part| Some((part, context.quad_lookup.get(part.quad_index as usize)?))) {
                         Self::push_y_face(
                             part.quad_index,
-                            part.uv_index,
+                            part.texture_index,
+                            part.uv_coords,
                             quad_translation,
                             quad_size,
                             greedy_mesh_face,
@@ -218,7 +219,8 @@ impl ChunkMesh {
     #[expect(clippy::too_many_arguments)]
     pub fn push_y_face(
         quad_index: u32,
-        uv_index: u32,
+        texture_index: u32,
+        uv_coords: U16Vec4,
         translation: U8Vec3,
         size: U8Vec2,
         face: u8,
@@ -230,7 +232,8 @@ impl ChunkMesh {
             UAxisFlags::X | UAxisFlags::Z => quads.push(ChunkMeshQuad { 
                 layer,
                 quad_index, 
-                uv_index, 
+                texture_index, 
+                uv_coords,
                 translation: ChunkMeshQuad::pack_translation(translation), 
                 greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size, face), 
             }),
@@ -239,7 +242,8 @@ impl ChunkMesh {
                     quads.push(ChunkMeshQuad { 
                         layer,
                         quad_index, 
-                        uv_index, 
+                        texture_index, 
+                        uv_coords,
                         translation: ChunkMeshQuad::pack_translation(translation.with_z(translation.z + z)), 
                         greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size.with_y(0), face), 
                     });
@@ -250,7 +254,8 @@ impl ChunkMesh {
                     quads.push(ChunkMeshQuad { 
                         layer,
                         quad_index, 
-                        uv_index, 
+                        texture_index, 
+                        uv_coords,
                         translation: ChunkMeshQuad::pack_translation(translation.with_x(translation.x + x)), 
                         greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size.with_x(0), face), 
                     });
@@ -262,7 +267,8 @@ impl ChunkMesh {
                         quads.push(ChunkMeshQuad { 
                             layer,
                             quad_index, 
-                            uv_index, 
+                            texture_index, 
+                            uv_coords,
                             translation: ChunkMeshQuad::pack_translation(translation + U8Vec3::new(x, 0, z)), 
                             greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(U8Vec2::ZERO, face), 
                         });
@@ -375,7 +381,7 @@ impl ChunkMesh {
                         Some(model) => model,
                         None => {
                             eprintln!("Missing model for meshed face ({face_index}) at chunk contents index {_index}, falling back to \"missing\" model");
-                            context.model_lookup.lookup(&BlockModelLookup::MISSING.into()).expect("Fallback model doesn't exist within BlockModelLookup?")
+                            &BlockModelLookup::get_generic()
                         },
                     };
 
@@ -389,7 +395,8 @@ impl ChunkMesh {
                         match IS_X {
                             true => Self::push_x_face(
                                 part.quad_index,
-                                part.uv_index,
+                                part.texture_index,
+                                part.uv_coords,
                                 quad_translation,
                                 quad_size,
                                 greedy_mesh_face,
@@ -399,7 +406,8 @@ impl ChunkMesh {
                             ),
                             false => Self::push_z_face(
                                 part.quad_index,
-                                part.uv_index,
+                                part.texture_index,
+                                part.uv_coords,
                                 quad_translation,
                                 quad_size,
                                 greedy_mesh_face,
@@ -417,7 +425,8 @@ impl ChunkMesh {
     #[expect(clippy::too_many_arguments)]
     pub fn push_x_face(
         quad_index: u32,
-        uv_index: u32,
+        texture_index: u32,
+        uv_coords: U16Vec4,
         translation: U8Vec3,
         size: U8Vec2,
         face: u8,
@@ -429,7 +438,8 @@ impl ChunkMesh {
             UAxisFlags::Y | UAxisFlags::Z => quads.push(ChunkMeshQuad { 
                 layer,
                 quad_index, 
-                uv_index, 
+                texture_index, 
+                uv_coords,
                 translation: ChunkMeshQuad::pack_translation(translation), 
                 greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size, face), 
             }),
@@ -438,7 +448,8 @@ impl ChunkMesh {
                     quads.push(ChunkMeshQuad { 
                         layer,
                         quad_index, 
-                        uv_index, 
+                        texture_index, 
+                        uv_coords,
                         translation: ChunkMeshQuad::pack_translation(translation.with_z(translation.z + z)), 
                         greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size.with_y(0), face), 
                     });
@@ -449,7 +460,8 @@ impl ChunkMesh {
                     quads.push(ChunkMeshQuad { 
                         layer,
                         quad_index, 
-                        uv_index, 
+                        texture_index, 
+                        uv_coords,
                         translation: ChunkMeshQuad::pack_translation(translation.with_y(translation.y + y)), 
                         greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size.with_x(0), face), 
                     });
@@ -461,7 +473,8 @@ impl ChunkMesh {
                         quads.push(ChunkMeshQuad { 
                             layer,
                             quad_index, 
-                            uv_index, 
+                            texture_index, 
+                            uv_coords,
                             translation: ChunkMeshQuad::pack_translation(translation + U8Vec3::new(0, y, z)), 
                             greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(U8Vec2::ZERO, face), 
                         });
@@ -474,7 +487,8 @@ impl ChunkMesh {
     #[expect(clippy::too_many_arguments)]
     pub fn push_z_face(
         quad_index: u32,
-        uv_index: u32,
+        texture_index: u32,
+        uv_coords: U16Vec4,
         translation: U8Vec3,
         size: U8Vec2,
         face: u8,
@@ -486,7 +500,8 @@ impl ChunkMesh {
             UAxisFlags::X | UAxisFlags::Y => quads.push(ChunkMeshQuad {
                 layer,
                 quad_index, 
-                uv_index, 
+                texture_index, 
+                uv_coords,
                 translation: ChunkMeshQuad::pack_translation(translation), 
                 greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size, face), 
             }),
@@ -495,7 +510,8 @@ impl ChunkMesh {
                     quads.push(ChunkMeshQuad { 
                         layer,
                         quad_index, 
-                        uv_index, 
+                        texture_index, 
+                        uv_coords,
                         translation: ChunkMeshQuad::pack_translation(translation.with_y(translation.y + y)), 
                         greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size.with_x(0), face), 
                     });
@@ -506,7 +522,8 @@ impl ChunkMesh {
                     quads.push(ChunkMeshQuad { 
                         layer,
                         quad_index, 
-                        uv_index, 
+                        texture_index, 
+                        uv_coords,
                         translation: ChunkMeshQuad::pack_translation(translation.with_x(translation.x + x)), 
                         greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size.with_y(0), face), 
                     });
@@ -518,7 +535,8 @@ impl ChunkMesh {
                         quads.push(ChunkMeshQuad { 
                             layer,
                             quad_index, 
-                            uv_index, 
+                            texture_index, 
+                            uv_coords,
                             translation: ChunkMeshQuad::pack_translation(translation + U8Vec3::new(x, y, 0)), 
                             greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(U8Vec2::ZERO, face), 
                         });
@@ -648,7 +666,11 @@ pub struct ChunkMeshQuad {
     /// Quad buffer index.
     pub quad_index: u32,
     /// UV buffer index.
-    pub uv_index: u32,
+    pub texture_index: u32,
+    /// UV texture coordinates.
+    /// 
+    /// This is converted to a floating point number in the chunk shader where `0` is `0.0` and `u16::MAX` is `1.0`.
+    pub uv_coords: U16Vec4,
     /// Packed xyz translation.
     /// 
     /// `3xu5`: `x & 0x1F | (y & 0x1F) << 5 | (z & 0x1F) << 10`.

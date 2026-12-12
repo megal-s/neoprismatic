@@ -6,7 +6,7 @@ use glam::{Mat4, camera::rh};
 use hashbrown::HashMap;
 use wgpu::util::DeviceExt;
 
-use crate::{backend::{ecs_entity::{MainWorldEntity, RenderWorldReplicated}, ecs_extract::{Extract, Extracted, ExtractedMut}, ecs_render::{LastMainSurfaceConfiguration, MainDevice, MainQueue, MainSurfaceConfiguration, Render, RenderAppLabel, RenderSystems}, identifier::IdStr, modloader::{ModLoaderContext, SemVer, entry::HardcodedModEntry}, transform::{AffineTransform, ComputeAffineTransformOnChange, Transform}}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CAMERA, SOURCE}};
+use crate::{backend::{ecs::{entity::{MainWorldEntity, RenderWorldReplicated}, extract::{Extract, Extracted, ExtractedMut}, render::{LastMainSurfaceConfiguration, MainDevice, MainQueue, MainSurfaceConfiguration, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::HardcodedModEntry}, transform::AffineTransform }, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CAMERA, SOURCE}};
 
 pub const CORE_CAMERA_DETAILS: HardcodedModEntry = HardcodedModEntry {
     mod_id: IdStr::try_new_const(MOD_ID_CAMERA).unwrap(),
@@ -23,7 +23,7 @@ pub const CORE_CAMERA_DETAILS: HardcodedModEntry = HardcodedModEntry {
     location: MOD_ID_CAMERA,
 };
 
-pub fn on_load(_context: &ModLoaderContext, bevy_app: &mut BevyApp) -> anyhow::Result<()> {
+pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app: &mut BevyApp) -> anyhow::Result<()> {
     bevy_app
         .add_systems(Update, UpdateAspectRatioOnSurfaceChange::<LastMainSurfaceConfiguration, MainSurfaceConfiguration>::update_changed_aspect_ratios())
         .sub_app_mut(RenderAppLabel)

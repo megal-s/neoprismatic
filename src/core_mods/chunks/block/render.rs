@@ -1,11 +1,19 @@
-use std::{ops::Range, sync::Arc};
+use std::{fs::{self}, io::ErrorKind, mem, num::NonZeroU32, ops::Range, path::PathBuf, sync::Arc};
 
-use bevy_ecs::resource::Resource;
-use glam::Vec3;
-use hashbrown::HashMap;
+use bevy_ecs::{resource::Resource, schedule::SystemSet, system::{Commands, Res, ResMut}, world::{FromWorld, World}};
+use glam::{U16Vec4, Vec3};
+use hashbrown::{HashMap, hash_map::Entry};
+use image::{DynamicImage, ImageResult, imageops::FilterType};
 use neoprismatic_proc_macro::Deref;
 
-use crate::{axis::UAxisFlags, backend::identifier::{Id, IdRef}, core_mods::chunks, eq_float::EqFloat};
+use crate::{axis::UAxisFlags, backend::{ecs::{extract::ExtractedMut, render::{MainDevice, MainQueue}}, identifier::{Id, IdRef, IdString, NamespacedString, NamespacedStringRef}, modloader::{ecs::SharedLoadedModEntries, entry::ModEntry}, settings::SettingsAccess}, core_mods::{MOD_ID_CHUNKS, chunks}, eq_float::EqFloat};
+
+/// Builds block assets.
+#[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ReloadBlockAssets {
+    /// Reads block textures from all currently loaded mods and adds them into the [`BlockTextureLookup`] array.
+    ReadTextures,
+}
 
 #[derive(Debug)]
 pub struct BlockRenderData {
@@ -13,32 +21,56 @@ pub struct BlockRenderData {
     pub block_model_index: Option<u32>,
 }
 
+/// Shared access to the [`BlockQuadStore`].
 #[derive(Resource, Default, Debug, Deref)]
 pub struct SharedBlockQuadStore(pub Arc<BlockQuadStore>);
 
+// TODO: generate common block quads and put em at fixed indices.
 #[derive(Default, Clone, Debug, Deref)]
 pub struct BlockQuadStore(pub Vec<BlockModelQuad>);
 
-#[derive(Resource, Default, Debug, Deref)]
-pub struct SharedBlockUVStore(pub Arc<BlockQuadStore>);
-
-#[derive(Default, Clone, Debug, Deref)]
-pub struct BlockUVStore(pub Vec<()>);
-
+/// Shared access to the [`BlockModelLookup`].
 #[derive(Resource, Default, Debug, Deref)]
 pub struct SharedBlockModelLookup(pub Arc<BlockModelLookup>);
 
-#[derive(Default, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct BlockModelLookup {
-    pub alias: HashMap<Id, usize>,
+    pub alias: HashMap<NamespacedString, usize>,
     pub entries: Vec<BlockModel>,
 }
 
 impl BlockModelLookup {
-    pub const MISSING: IdRef<'static> = IdRef::try_new_const(chunks::MOD_ID_CHUNKS, "missing").unwrap();
-    
-    pub fn lookup(&self, id: &Id) -> Option<&BlockModel> {
-        self.entries.get(*self.alias.get(id)?)
+    /// Path tied to the generic/fallback block model.
+    /// 
+    /// Consider instead using [`BlockModelLookup::get_generic`].
+    pub const GENERIC_PATH: NamespacedStringRef<'static> = NamespacedStringRef::try_new_const(chunks::MOD_ID_CHUNKS, "generic").unwrap();
+    /// Index tied to the generic/fallback block model.
+    /// 
+    /// Consider instead using [`BlockModelLookup::get_generic`].
+    pub const GENERIC_INDEX: usize = 0;
+
+    /// Returns the block model associated with the given id.
+    pub fn lookup(&self, path: &NamespacedString) -> Option<&BlockModel> {
+        self.entries.get(*self.alias.get(path)?)
+    }
+
+    /// Returns the generic/fallback block model.
+    pub fn get_generic() -> BlockModel {
+        // TODO: have this return the generic model associtated with GENERIC_ID/GENERIC_INDEX.
+        eprintln!("[BlockModelLookup] Currently no generic model!!");
+        BlockModel { parts: Default::default(), face_end_indices: Default::default() }
+    }
+}
+
+impl Default for BlockModelLookup {
+    fn default() -> Self {
+        let mut alias = HashMap::with_capacity(1);
+        unsafe { alias.insert_unique_unchecked(Self::GENERIC_PATH.into(), Self::GENERIC_INDEX) };
+
+        Self { 
+            alias, 
+            entries: vec![Self::get_generic()], 
+        }
     }
 }
 
@@ -79,8 +111,12 @@ pub struct BlockModelPart {
     pub layer: BlockModelLayer,
     /// Index pointing to the quad used for this part within [`BlockQuadStore`].
     pub quad_index: u32,
-    /// Index pointing to the uv used for this part within [`BlockUVStore`]. 
-    pub uv_index: u32,
+    /// Index pointing to the texture used for this part within [`BlockUVStore`]. 
+    pub texture_index: u32,
+    /// UV coordinates within the texture at [`texture_index`](Self::texture_index).
+    /// 
+    /// This is converted to a floating point number when shading so that `0` is `0.0` and `u16::MAX` is `1.0`.
+    pub uv_coords: U16Vec4,
 }
 
 /// Dictates which layer models are drawn to.
@@ -154,4 +190,363 @@ pub struct BlockModelQuad {
     pub vertices: [EqFloat<Vec3>; 4],
     /// Normal of this quad.
     pub normal: EqFloat<Vec3>,
+}
+
+/// Resource used to lookup block textures. 
+#[derive(Resource, Clone, Debug, Deref)]
+pub struct BlockTextureLookup(HashMap<NamespacedString, usize>);
+
+impl BlockTextureLookup {
+    /// Path tied to texture used as a fallback in the case a texture isn't found.
+    /// 
+    /// Consider using [`BlockTextureBindGroup::GENERIC_INDEX`] instead.
+    pub const GENERIC_PATH: NamespacedStringRef<'static> = NamespacedStringRef::try_new_const(MOD_ID_CHUNKS, "generic").unwrap();
+}
+
+impl Default for BlockTextureLookup {
+    fn default() -> Self {
+        let mut map = HashMap::with_capacity(1);
+        unsafe { map.insert_unique_unchecked(Self::GENERIC_PATH.into(), BlockTextureBindGroup::GENERIC_INDEX) };
+        Self(map)
+    }
+}
+
+#[derive(Resource, Debug)]
+pub struct BlockTextureBindGroup {
+    /// Textures within the bind group.
+    pub textures: Vec<(wgpu::Texture, wgpu::TextureView)>,
+    /// Sampler used for all textures within [`textures`](Self::textures).
+    pub sampler: wgpu::Sampler,
+    
+    /// Current mip count of all textures within the bind group.
+    pub mip_count: u32,
+    /// Number of textures that may be bound before we have to rebind [`bind_group`](Self::bind_group).
+    pub max_bound_textures: u32,
+
+    /// Layout used for the bind group. 
+    pub layout: wgpu::BindGroupLayout,
+    /// Whether the layout changed the last time textures were reloaded.
+    pub layout_changed: bool,
+
+    pub bind_group: wgpu::BindGroup,
+}
+
+impl BlockTextureBindGroup {
+    /// Texture used as a fallback in the case a texture isn't found.
+    pub const GENERIC_INDEX: usize = 0;
+    /// Amount of textures to step the 
+    pub const TEXTURE_COUNT_STEP: u32 = 2048;
+}
+
+impl BlockTextureBindGroup {
+    /// System condition that returns [`BlockTextureBindGroup::layout_changed`].
+    pub fn layout_changed(res: Res<Self>) -> bool {
+        res.layout_changed
+    }
+    
+    /// Reads a texture from the given bytes.
+    pub fn read_texture(bytes: &[u8], mip_count: u32, device: &wgpu::Device, queue: &wgpu::Queue) -> ImageResult<(wgpu::Texture, wgpu::TextureView)> {
+        let generic_texture = image::load_from_memory(bytes)?;
+
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Block Texture"),
+            size: wgpu::Extent3d {
+                width: generic_texture.width(),
+                height: generic_texture.height(),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mip_count,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        fn write_texture(texture: &wgpu::Texture, image: &DynamicImage, mip_level: u32, queue: &wgpu::Queue) {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                }, 
+                &image.to_rgba8(), 
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(image.width() * 4),
+                    rows_per_image: None,
+                }, 
+                wgpu::Extent3d {
+                    width: image.width(),
+                    height: image.height(),
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+
+        write_texture(&texture, &generic_texture, 0, queue);
+        for i in 1..mip_count {
+            let scaled_generic_texture = generic_texture.resize_exact(generic_texture.width() / 2u32.pow(i), generic_texture.height() / 2u32.pow(i), FilterType::Lanczos3);
+            write_texture(&texture, &scaled_generic_texture, i, queue);
+        }
+
+        let texture_view = texture.create_view(&wgpu::wgt::TextureViewDescriptor::default());
+        Ok((texture, texture_view))
+    }
+}
+
+impl FromWorld for BlockTextureBindGroup {
+    fn from_world(world: &mut World) -> Self {
+        let main_device = world.resource::<MainDevice>();
+        let main_queue = world.resource::<MainQueue>();
+        let mip_count = world.resource::<SettingsAccess>().render.mip_levels;
+
+        let (texture, texture_view) = Self::read_texture(include_bytes!("generic.png"), mip_count, main_device, main_queue).unwrap();
+
+        let sampler = main_device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("BlockTextureBindGroup::sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let layout = main_device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("BlockTextureBindGroup::layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { 
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false }, 
+                        view_dimension: wgpu::TextureViewDimension::D2, 
+                        multisampled: false, 
+                    },
+                    count: Some(NonZeroU32::new(Self::TEXTURE_COUNT_STEP).unwrap()),
+                }
+            ],
+        });
+
+        let bind_group = main_device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("BlockTextureBindGroup::bind_group"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureViewArray(&[&texture_view]),
+                }
+            ],
+        });
+
+        Self {
+            textures: vec![(texture, texture_view)],
+            sampler,
+            mip_count,
+            max_bound_textures: Self::TEXTURE_COUNT_STEP,
+            layout,
+            layout_changed: true,
+            bind_group,
+        }
+    }
+}
+
+// TODO: in future implement texture packs & read them here.
+/// Reads all mod block textures and writes them to the gpu.
+pub fn read_mod_block_textures(
+    mut commands: Commands,
+    mut block_texture_bind_group: ResMut<BlockTextureBindGroup>,
+    loaded_mods: Res<SharedLoadedModEntries>, 
+    settings: Res<SettingsAccess>,
+    main_device: Res<MainDevice>,
+    main_queue: Res<MainQueue>,
+) {
+    let mut texture_entries: HashMap<NamespacedString, (PathBuf, &ModEntry)> = HashMap::new();
+    loaded_mods.entries.iter().for_each(|mod_entry: &ModEntry| {
+        let assets_path = mod_entry.location.join("assets/");
+        let assets_dir = match fs::read_dir(&assets_path) {
+            Ok(dir) => dir,
+            Err(err) => {
+                if err.kind() != ErrorKind::NotFound {
+                    eprintln!("[read_mod_block_textures] Failed to read assets at {} for mod {:?} due to error: {err:?}", assets_path.display(), mod_entry.lookup_key());
+                }
+                return;
+            },
+        };
+        
+        for maybe_assets_entry in assets_dir {
+            let assets_entry = match maybe_assets_entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    eprintln!("[read_mod_block_textures] Failed to read asset subdirectory at {} for mod {:?}, due to error: {err:?}", assets_path.display(), mod_entry.lookup_key());
+                    continue;
+                },
+            };
+            match assets_entry.file_type() {
+                Ok(file_type) if !file_type.is_dir() => continue,
+                Err(err) => {
+                    eprintln!("[read_mod_block_textures] Failed to read asset subdirectory file type at {} for mod {:?}, due to error: {err:?}", assets_entry.path().display(), mod_entry.lookup_key());
+                    continue;
+                },
+                _ => {}
+            }
+            let namespace = match IdString::try_new(assets_entry.file_name().to_string_lossy().into_owned()) {
+                Ok(id_string) => id_string,
+                Err(err) => {
+                    eprintln!("[read_mod_block_textures] Asset subdirectory contains invalid namespace folder at {} for mod {:?}, due to error: {err:?}", assets_entry.path().display(), mod_entry.lookup_key());
+                    continue;
+                },
+            };
+
+            let textures_path = assets_entry.path().join("textures/");
+            let block_textures_path = textures_path.join("block/");
+            let block_textures_dir = match fs::read_dir(&block_textures_path) {
+                Ok(dir) => dir,
+                Err(err) => {
+                    eprintln!("[read_mod_block_textures] Failed to read block textures at {} for mod {:?}, due to error: {err:?}", block_textures_path.display(), mod_entry.lookup_key());
+                    continue;
+                },
+            };
+
+            for maybe_block_textures_entry in block_textures_dir {
+                let block_textures_entry = match maybe_block_textures_entry {
+                    Ok(entry) => entry,
+                    Err(err) => {
+                        eprintln!("[read_mod_block_textures] Failed to read block texture within {} for mod {:?}, due to error: {err:?}", block_textures_path.display(), mod_entry.lookup_key());
+                        continue;
+                    },
+                };
+
+                let texture_path = match block_textures_entry.path().strip_prefix(&textures_path).map(|path| path.to_string_lossy().into_owned()) {
+                    Ok(key) => key,
+                    Err(err) => {
+                        eprintln!("[read_mod_block_textures] Failed to read block texture at {} for mod {:?}, due to error: {err:?}", block_textures_entry.path().display(), mod_entry.lookup_key());
+                        continue;
+                    },
+                };
+
+                match texture_entries.entry(NamespacedString::new(namespace.clone(), texture_path)) {
+                    Entry::Occupied(mut occupied_entry) => {
+                        let occupied_entry_mod_entry = &occupied_entry.get().1;
+                        if occupied_entry_mod_entry.mod_id == mod_entry.mod_id
+                        && occupied_entry_mod_entry.source_id == mod_entry.source_id
+                        && occupied_entry_mod_entry.mod_version < mod_entry.mod_version {
+                            occupied_entry.insert((block_textures_entry.path(), mod_entry));
+                        }
+                    },
+                    Entry::Vacant(vacant_entry) => { 
+                        vacant_entry.insert((block_textures_entry.path(), mod_entry)); 
+                    },
+                }
+            }
+        }
+    });
+
+    let mip_count = settings.render.mip_levels;
+    if mip_count != block_texture_bind_group.mip_count {
+        block_texture_bind_group.mip_count = mip_count;
+        block_texture_bind_group.textures = Vec::with_capacity(texture_entries.len() + 1);
+        block_texture_bind_group.textures.push(BlockTextureBindGroup::read_texture(
+            include_bytes!("generic.png"), 
+            mip_count, 
+            &main_device, 
+            &main_queue,
+        ).expect("Failed to create generic block texture"));
+    }
+    else {
+        let existing_textures = mem::replace(&mut block_texture_bind_group.textures, Vec::with_capacity(texture_entries.len() + 1));
+        match existing_textures.into_iter().take(1).next() {
+            Some(generic_texture) => block_texture_bind_group.textures.push(generic_texture),
+            None => block_texture_bind_group.textures.push(BlockTextureBindGroup::read_texture(
+                include_bytes!("generic.png"), 
+                mip_count, 
+                &main_device, 
+                &main_queue,
+            ).expect("Failed to create generic block texture")),
+        }
+    }
+
+    let mut lookup = HashMap::with_capacity(texture_entries.capacity());
+    texture_entries.into_iter().for_each(|(namespaced_path, (path, mod_entry))| {
+        let texture_bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                eprintln!("[read_mod_block_textures] Failed to read block texture at {} for mod {:?}, due to error: {err:?}", path.display(), mod_entry.lookup_key());
+                return;
+            },
+        };
+        
+        // println!("[read_mod_block_textures] Loaded block texture {namespaced_path} for mod {:?}", mod_entry.lookup_key());
+        let texture = match BlockTextureBindGroup::read_texture(&texture_bytes, mip_count, &main_device, &main_queue) {
+            Ok(result) => result,
+            Err(err) => {
+                eprintln!("[read_mod_block_textures] Failed to parse block texture at {} for mod {:?}, due to error: {err:?}", path.display(), mod_entry.lookup_key());
+                return;
+            },
+        };
+        
+        // Safe as all the keys we're using are from a hashmap.
+        unsafe { lookup.insert_unique_unchecked(namespaced_path, block_texture_bind_group.textures.len()) };
+        block_texture_bind_group.textures.push(texture);
+    });
+    
+    // We must insert this after all our insert_unique_unchecked calls in case some mod registers a texture with the same id.
+    if lookup.insert(BlockTextureLookup::GENERIC_PATH.into(), BlockTextureBindGroup::GENERIC_INDEX).is_some() {
+        eprintln!("[read_mod_block_textures] Attempted to replace generic block texture, texture was ignored");
+    }
+    
+    commands.insert_resource(BlockTextureLookup(lookup));
+
+    block_texture_bind_group.layout_changed = block_texture_bind_group.textures.len() as u32 > block_texture_bind_group.max_bound_textures;
+    if block_texture_bind_group.layout_changed {
+        block_texture_bind_group.layout = main_device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("BlockTextureBindGroup::layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { 
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false }, 
+                        view_dimension: wgpu::TextureViewDimension::D2, 
+                        multisampled: false, 
+                    },
+                    count: Some(NonZeroU32::new((block_texture_bind_group.textures.len() as u32).next_multiple_of(BlockTextureBindGroup::TEXTURE_COUNT_STEP)).unwrap()),
+                }
+            ],
+        });
+    }
+
+    block_texture_bind_group.bind_group = main_device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("BlockTextureBindGroup::bind_group"),
+        layout: &block_texture_bind_group.layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Sampler(&block_texture_bind_group.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureViewArray(&block_texture_bind_group.textures.iter().map(|t| &t.1).collect::<Vec<_>>()),
+            }
+        ],
+    });
 }

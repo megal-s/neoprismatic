@@ -1,13 +1,13 @@
 use std::{array, num::NonZeroU64};
 
-use bevy_ecs::{component::Component, query::Changed, resource::Resource, system::{Query, Res, ResMut}, world::{FromWorld, World}};
+use bevy_ecs::{component::Component, query::Changed, resource::Resource, system::{Commands, Query, Res, ResMut}, world::{FromWorld, World}};
 use bytemuck::{Pod, Zeroable};
-use glam::IVec3;
+use glam::{IVec3, U16Vec4};
 use hashbrown::HashMap;
 use neoprismatic_proc_macro::{Deref, DerefMut};
-use wgpu::{util::DeviceExt, wgt::DrawIndexedIndirectArgs};
+use wgpu::{ShaderModule, util::DeviceExt, wgt::DrawIndexedIndirectArgs};
 
-use crate::{backend::ecs_render::{MainDevice, MainQueue, MainSurfaceConfiguration}, core_mods::chunks::{LENGTH_CU, block::render::{BlockModelLayer, BlockModelLayerFlags}, render::build::{ChunkMesh, ChunkMeshQuad}}};
+use crate::{backend::ecs::render::{MainDevice, MainQueue, MainSurfaceConfiguration}, core_mods::{camera::CameraBindGroup, chunks::{LENGTH_CU, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockTextureBindGroup}, render::build::{ChunkMesh, ChunkMeshQuad}}}};
 
 pub mod build;
 
@@ -15,8 +15,8 @@ pub mod build;
 /// Render pipelines used for rendering chunk meshes.
 #[derive(Resource)]
 pub struct ChunkRenderPipelines {
-    /// Layout used across all pipelines.
-    pub layout: wgpu::PipelineLayout,
+    /// Shader shared by all pipelines.
+    pub shader: wgpu::ShaderModule,
     /// Corresponds to [`BlockModelLayer::Opaque`].
     pub opaque: wgpu::RenderPipeline,
     /// Corresponds to [`BlockModelLayer::OpaqueNoBackface`].
@@ -27,30 +27,65 @@ pub struct ChunkRenderPipelines {
     pub transparent_backface_culled: wgpu::RenderPipeline,
 }
 
-impl FromWorld for ChunkRenderPipelines {
-    fn from_world(world: &mut World) -> Self {
-        let main_device = world.resource::<MainDevice>();
-        let chunk_bind_group_layouts = world.resource::<ChunkBindGroupLayouts>();
-        let main_surface_texture_format = world.resource::<MainSurfaceConfiguration>().format;
-        
+impl ChunkRenderPipelines {
+    /// Initializes [`ChunkRenderPipelines`].
+    pub fn init(
+        mut commands: Commands,
+        block_texture_bind_group: Res<BlockTextureBindGroup>,
+        camera_bind_group: Res<CameraBindGroup>,
+        chunk_bind_group_layouts: Res<ChunkBindGroupLayouts>,
+        main_device: Res<MainDevice>,
+        main_surface_configuration: Res<MainSurfaceConfiguration>,
+    ) {
         let shader = main_device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(include_str!("chunk.wgsl").into()),
         });
-
-        let layout = main_device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            // TODO: we need bind group layouts for:
-            // - player cameras
-            // - block quad store
-            // - block texture atlas/bindless textures
-            bind_group_layouts: &[
+        commands.insert_resource(Self::new_with_shader(
+            shader,
+            &[
+                Some(&camera_bind_group.layout),
+                // TODO: we need a bind group layout for the block quad store
                 None,
-                None,
-                None,
+                Some(&block_texture_bind_group.layout),
                 Some(&chunk_bind_group_layouts.data),
                 Some(&chunk_bind_group_layouts.quads),
             ],
+            main_surface_configuration.format,
+            &main_device,
+        ));
+    }
+
+    /// Reinitializes [`ChunkRenderPipelines`].
+    /// 
+    /// Should be run if the surface configuration or any bind group layouts become outdated.
+    pub fn reinit(
+        existing: ResMut<Self>,
+        block_texture_bind_group: Res<BlockTextureBindGroup>,
+        camera_bind_group: Res<CameraBindGroup>,
+        chunk_bind_group_layouts: Res<ChunkBindGroupLayouts>,
+        main_device: Res<MainDevice>,
+        main_surface_configuration: Res<MainSurfaceConfiguration>,
+    ) {
+        Self::new_with_shader(
+            existing.shader.clone(), 
+            &[
+                Some(&camera_bind_group.layout),
+                // TODO: we need a bind group layout for the block quad store
+                None,
+                Some(&block_texture_bind_group.layout),
+                Some(&chunk_bind_group_layouts.data),
+                Some(&chunk_bind_group_layouts.quads),
+            ],
+            main_surface_configuration.format,
+            &main_device,
+        );
+    }
+
+    pub fn new_with_shader(shader: ShaderModule, bind_group_layouts: &[Option<&wgpu::BindGroupLayout>; 5], surface_texture_format: wgpu::TextureFormat, device: &wgpu::Device) -> Self {
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts,
             immediate_size: 0,
         });
 
@@ -68,7 +103,7 @@ impl FromWorld for ChunkRenderPipelines {
                 entry_point: None,
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState { 
-                    format: main_surface_texture_format, 
+                    format: surface_texture_format, 
                     blend: Some(wgpu::BlendState::REPLACE), 
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -98,23 +133,23 @@ impl FromWorld for ChunkRenderPipelines {
             cache: None, 
         };
 
-        let opaque = main_device.create_render_pipeline(&pipeline_descriptor);
+        let opaque = device.create_render_pipeline(&pipeline_descriptor);
         pipeline_descriptor.primitive.cull_mode = Some(wgpu::Face::Back);
-        let opaque_backface_culled = main_device.create_render_pipeline(&pipeline_descriptor);
+        let opaque_backface_culled = device.create_render_pipeline(&pipeline_descriptor);
 
         pipeline_descriptor.depth_stencil.as_mut().unwrap().depth_write_enabled = Some(false);
         let transparent_targets = [Some(wgpu::ColorTargetState {
-            format: main_surface_texture_format, 
+            format: surface_texture_format, 
             blend: Some(wgpu::BlendState::ALPHA_BLENDING), 
             write_mask: wgpu::ColorWrites::ALL,
         })];
         pipeline_descriptor.fragment.as_mut().unwrap().targets = &transparent_targets;
-        let transparent_backface_culled = main_device.create_render_pipeline(&pipeline_descriptor);
+        let transparent_backface_culled = device.create_render_pipeline(&pipeline_descriptor);
         pipeline_descriptor.primitive.cull_mode = None;
-        let transparent = main_device.create_render_pipeline(&pipeline_descriptor);
+        let transparent = device.create_render_pipeline(&pipeline_descriptor);
 
         Self {
-            layout,
+            shader,
             opaque,
             opaque_backface_culled,
             transparent,
@@ -162,6 +197,12 @@ impl ChunkIndexBuffer {
         }
         // Grow by INCREMENT to hopefully avoid further reallocations.
         *self = Self::new(quad_count.next_multiple_of(Self::INCREMENT), device);
+    }
+}
+
+impl FromWorld for ChunkIndexBuffer {
+    fn from_world(world: &mut World) -> Self {
+        Self::new(Self::DEFAULT_QUADS, world.resource::<MainDevice>())
     }
 }
 
@@ -604,8 +645,12 @@ pub struct LastFrameChunkMeshes(pub HashMap<IVec3, Option<ChunkMesh>>);
 pub struct GpuChunkQuad {
     /// Quad buffer index.
     pub quad_index: u32,
-    /// UV buffer index.
-    pub uv_index: u32,
+    /// Texture index.
+    pub texture_index: u32,
+    /// UV texture coordinates.
+    /// 
+    /// This is converted to a floating point number in the chunk shader where `0` is `0.0` and `u16::MAX` is `1.0`.
+    pub uv_coords: U16Vec4,
     /// Packed xyz translation.
     /// 
     /// `3xu5`: `x & 0x1F | (y & 0x1F) << 5 | (z & 0x1F) << 10`.
@@ -620,7 +665,8 @@ impl From<ChunkMeshQuad> for GpuChunkQuad {
     fn from(value: ChunkMeshQuad) -> Self {
         Self {
             quad_index: value.quad_index,
-            uv_index: value.uv_index,
+            texture_index: value.texture_index,
+            uv_coords: value.uv_coords,
             translation: value.translation,
             greedy_mesh_data: value.greedy_mesh_data,
         }

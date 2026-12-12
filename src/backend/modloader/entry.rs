@@ -130,6 +130,7 @@ impl From<HardcodedModDependency<'_>> for ModDependency {
     }
 }
 
+// TODO: fmt::display impl
 /// Lookup key that points to a specific version of a mod.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct ModLookupKey {
@@ -200,6 +201,7 @@ impl From<HardcodedModDependency<'_>> for ModLookupKey {
     }
 }
 
+// TODO: fmt::display impl
 /// Lookup key that points to all versions of a mod.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct VersionlessModLookupKey {

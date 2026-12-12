@@ -7,12 +7,10 @@ use crate::backend::{modloader::ModLoader, prismatic::{GameState, Prismatic}};
 pub mod modloader;
 
 // TODO: add a module with rendering for the modloader/main menu
-pub mod ecs_extract;
-pub mod ecs_input;
-pub mod ecs_render;
-pub mod ecs_entity;
+pub mod ecs;
 pub mod identifier;
 pub mod prismatic;
+pub mod settings;
 pub mod transform;
 
 pub fn init() -> anyhow::Result<()> {
