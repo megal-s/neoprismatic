@@ -11,7 +11,7 @@ This project is made primarily using [Winit](https://crates.io/crates/winit), [W
 
 To compile please install rust via [rustup](https://rustup.rs/). Once you have done this you will also need to have the project's [proc macro crate](https://github.com/megal-s/neoprismatic_proc_macro) in a directory named `neoprismatic_proc_macro` within the same folder as the project itself.
 
-> Your file structure should look something like
+> Your file structure should look something like:
 > ```
 > <Parent Folder>
 >  ├─ neoprismatic
@@ -32,9 +32,9 @@ Once you have done the prior steps you can simply call `cargo build` or `cargo r
 
 # Configuration
 
-> Currently to test with specific content enabled you'll need to manually modify the enabled.toml file found in your build directory.  
-> All entries within this file must be valid mods found within the mods folder (also in the build directory).
-> 
+Currently to test with specific content enabled you'll need to manually modify the enabled.toml file found in your build directory.  
+All entries within this file must be valid mods found within the mods folder (also in the build directory).
+
 > *A blank enabled.toml file and hardcoded mod entries will be automatically generated at runtime if they do not already exist.*
 
 > **Example enabled.toml**
