@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+# Local dependency, this can be found at https://github.com/megal-s/neoprismatic_proc_macro
 neoprismatic_proc_macro = { path = "../neoprismatic_proc_macro" }
 
 anyhow = "1.0.104"
