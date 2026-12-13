@@ -11,7 +11,7 @@ pub struct SyncEntityCounterpartsSystem;
 
 /// Wrapper type used to mark an entity as belonging to the main world.
 #[repr(transparent)]
-#[derive(Component, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Deref)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Deref)]
 pub struct MainWorldEntity(pub Entity);
 
 impl From<Entity> for MainWorldEntity {
@@ -28,7 +28,7 @@ impl From<MainWorldEntity> for Entity {
 
 /// Wrapper type used to mark an entity as belonging to the render world.
 #[repr(transparent)]
-#[derive(Component, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Deref)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Deref)]
 pub struct RenderWorldEntity(pub Entity);
 
 impl From<Entity> for RenderWorldEntity {
