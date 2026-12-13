@@ -1,6 +1,36 @@
-Voxel game but I make it as moddable & modular as I can.
+Voxel game actively in development being designed to be as **mod**ular as possible. This means making the game as much comprised of disablable/customizable modules wherever possible, in the form of modding\*.  
+<sub>(*) Modding aspect here isnt *true* modding, since it will be tied to a scripting language\*\* <sup>(web assembly)</sup> and the api exposed to it.</sub>  
+<sub>(**) While the game will definitely have modding\* via scripting I am actively considering giving users the option to attach `dll`/`so` files with an expanded api. If ever implemented this feature would be locked behind an explicit security warning to the user explaining why enabling the feature is a bad idea. These would likely come with the caveat that they'd they need a full game restart to be added/removed, but i'll see what I can do if the decision to implement these kinds of mods is made.</sub>  
+<sub>(Extra Note) Modding isnt actually implemented yet and so everything is currently hardcoded, this is planned to change in the future where possible, though some parts may need to stay in pure rust for performance reasons.</sub>
 
-Made primarily using [Winit](https://crates.io/crates/winit), [WGPU](https://crates.io/crates/wgpu), and [Bevy](https://crates.io/crates/bevy)'s core ecs/app crates.
+<br look at this awesome break>
+
+This project is made primarily using [Winit](https://crates.io/crates/winit), [WGPU](https://crates.io/crates/wgpu), and [Bevy](https://crates.io/crates/bevy)'s core ecs/app crates.
+
+# Compiling
+
+To compile please install rust via [rustup](https://rustup.rs/). Once you have done this you will also need to have the project's [proc macro crate](https://github.com/megal-s/neoprismatic_proc_macro) in a directory named `neoprismatic_proc_macro` within the same folder as the project itself.
+
+> Your file structure should look something like
+> ```
+> <Parent Folder>
+>  ├─ neoprismatic
+>  │   ├─ src
+>  │   │   └─ [..]
+>  │   └─ [..]
+>  └─ neoprismatic_proc_macro
+>      ├─ src
+>      │   └─ [..]
+>      └─ [..]
+> ```
+
+Once you have done the prior steps you can simply call `cargo build` or `cargo run` to run the project 
+
+> Though it comes at the cost of longer compile times, unless you're forking or contributing to the project you will likely want to run the above commands with the `--release` flag for ***significantly*** increased performance.
+
+> **Future note**: I'll probably either include the proc macro repo within this one as a sub-repository (whatever that is), or else just outright include the proc macro crate as a whole in a subfolder.
+
+# Configuration
 
 > Currently to test with specific content enabled you'll need to manually modify the enabled.toml file found in your build directory.  
 > All entries within this file must be valid mods found within the mods folder (also in the build directory).
