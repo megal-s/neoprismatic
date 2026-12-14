@@ -411,6 +411,7 @@ impl ApplicationHandler<()> for Prismatic {
         }
     }
 
+    // TODO: move rendering/logic to RedrawRequested or something and implement frame limits so we dont use the ENTIRE cpu when we barely need any.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if event_loop.exiting() {
             return;

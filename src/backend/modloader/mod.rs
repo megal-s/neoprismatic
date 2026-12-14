@@ -355,6 +355,7 @@ pub enum DependencyError {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct ModList {
+    // TODO: allow mod list to specify explicit load order.
     #[serde(default)] 
     pub mods: Vec<ModLookupKey>
 }
