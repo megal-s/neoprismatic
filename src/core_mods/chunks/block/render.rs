@@ -1,18 +1,20 @@
-use std::{fs::{self}, io::ErrorKind, mem, num::NonZeroU32, ops::Range, path::PathBuf, sync::Arc};
+use std::{array, fs::{self}, io::ErrorKind, mem::{self, MaybeUninit}, num::NonZeroU32, ops::Range, path::PathBuf, sync::Arc};
 
 use bevy_ecs::{resource::Resource, schedule::SystemSet, system::{Commands, Res, ResMut}, world::{FromWorld, World}};
-use glam::{U16Vec4, Vec3};
+use glam::{BVec2, U16Vec4, Vec3};
 use hashbrown::{HashMap, hash_map::Entry};
 use image::{DynamicImage, ImageResult, imageops::FilterType};
 use neoprismatic_proc_macro::Deref;
 
-use crate::{axis::UAxisFlags, backend::{ecs::{extract::ExtractedMut, render::{MainDevice, MainQueue}}, identifier::{Id, IdRef, IdString, NamespacedString, NamespacedStringRef}, modloader::{ecs::SharedLoadedModEntries, entry::ModEntry}, settings::SettingsAccess}, core_mods::{MOD_ID_CHUNKS, chunks}, eq_float::EqFloat};
+use crate::{axis::{AxisRotation, IAxis, IAxisFlags, UAxisFlags}, backend::{ecs::render::{MainDevice, MainQueue}, identifier::{IdString, NamespacedString, NamespacedStringRef}, modloader::{ecs::SharedLoadedModEntries, entry::ModEntry}, settings::SettingsAccess}, core_mods::{MOD_ID_CHUNKS, chunks}, eq_float::EqFloat};
 
 /// Builds block assets.
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ReloadBlockAssets {
-    /// Reads block textures from all currently loaded mods and adds them into the [`BlockTextureLookup`] array.
+    /// Reads block textures from all currently loaded mods and adds them into [`BlockTextureBindGroup`] and [`BlockTextureLookup`].
     ReadTextures,
+    /// Reads block models from all currently loaded mods and adds them into [`BlockQuadBindGroup`] and [`SharedBlockModelLookup`].
+    ReadModels,
 }
 
 #[derive(Debug)]
@@ -28,6 +30,13 @@ pub struct SharedBlockQuadStore(pub Arc<BlockQuadStore>);
 // TODO: generate common block quads and put em at fixed indices.
 #[derive(Default, Clone, Debug, Deref)]
 pub struct BlockQuadStore(pub Vec<BlockModelQuad>);
+
+impl BlockQuadStore {
+    /// Returns the index of the quad to use for the given face of a full block.
+    pub const fn full_block_index(face: IAxis) -> usize {
+        face.index_yxz()
+    }
+}
 
 /// Shared access to the [`BlockModelLookup`].
 #[derive(Resource, Default, Debug, Deref)]
@@ -96,6 +105,18 @@ pub struct BlockModel {
 }
 
 impl BlockModel {
+    /// Returns the block model for a full block with the given texture + uv coords on all sides.
+    pub fn full_block_simple(layer: BlockModelLayer, texture_details: BlockModelPartTextureDetails) -> Self {
+        Self {
+            parts: Vec::from_fn(BlockModelQuad::FULL_BLOCK_QUADS.len(), |i| BlockModelPart {
+                layer,
+                quad_index: i as u32,
+                texture_details,
+            }),
+            face_end_indices: array::from_fn(|i| (i + 1) as u16),
+        }
+    }
+    
     /// Returns the start and end indices of parts to render for the given face.
     pub fn get_part_indices(&self, face: usize) -> Range<usize> {
         Range {
@@ -111,12 +132,38 @@ pub struct BlockModelPart {
     pub layer: BlockModelLayer,
     /// Index pointing to the quad used for this part within [`BlockQuadStore`].
     pub quad_index: u32,
-    /// Index pointing to the texture used for this part within [`BlockUVStore`]. 
-    pub texture_index: u32,
-    /// UV coordinates within the texture at [`texture_index`](Self::texture_index).
+    /// Details relating to the texture we'll draw on this part.
+    pub texture_details: BlockModelPartTextureDetails
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BlockModelPartTextureDetails {
+    /// Index pointing to the texture used for this part within [`BlockTextureBindGroup`]. 
+    pub index: u32,
+    /// Unrotated subsection within the texture [`texture_index`](Self::texture_index) points to.
     /// 
     /// This is converted to a floating point number when shading so that `0` is `0.0` and `u16::MAX` is `1.0`.
-    pub uv_coords: U16Vec4,
+    pub subsection: U16Vec4,
+    /// Rotation to apply to [`subsection`](Self::subsection) during rendering.
+    pub rotation: AxisRotation,
+    /// Axes to flip for [`subsection`](Self::subsection) during rendering.
+    pub flipped_axes: BVec2,
+}
+
+impl BlockModelPartTextureDetails {
+    /// Subsection to use the full texture.
+    pub const SUBSECTION_FULL: U16Vec4 = U16Vec4::new(0, 0, u16::MAX, u16::MAX);
+}
+
+impl Default for BlockModelPartTextureDetails {
+    fn default() -> Self {
+        Self {
+            index: BlockTextureBindGroup::GENERIC_INDEX as u32,
+            subsection: Self::SUBSECTION_FULL,
+            rotation: AxisRotation::R0,
+            flipped_axes: BVec2::FALSE,
+        }
+    }
 }
 
 /// Dictates which layer models are drawn to.
@@ -192,7 +239,136 @@ pub struct BlockModelQuad {
     pub normal: EqFloat<Vec3>,
 }
 
+impl BlockModelQuad {
+    /// All quads needed for a full block.
+    /// 
+    /// Ordered by facing direction, matching the direction order of [`IAxis::yxz`]. 
+    pub const FULL_BLOCK_QUADS: [Self; 6] = Self::unwrap_all(Self::from_cube(Vec3::ZERO, Vec3::ONE, IAxisFlags::all()));
+
+    /// Returns the quads for a cube at `origin` with the given `dimensions`.
+    /// 
+    /// Will not return quads for faces not present in `faces`.
+    pub const fn from_cube(origin: Vec3, dimensions: Vec3, faces: IAxisFlags) -> [Option<Self>; 6] {
+        const FACE_ORDER: [IAxis; 6] = IAxis::yxz();
+        
+        let min = origin;
+        let max = Vec3::new(
+            origin.x + dimensions.x, 
+            origin.y + dimensions.y, 
+            origin.z + dimensions.z, 
+        );
+
+        [
+            if !faces.contains(FACE_ORDER[0].to_flag()) { None } else { Some(Self {
+                greedy_mesh_axes: UAxisFlags::all().difference(UAxisFlags::Y),
+                vertices: [
+                    EqFloat(Vec3::new(min.x, max.y, min.z)),
+                    EqFloat(Vec3::new(max.x, max.y, min.z)),
+                    EqFloat(Vec3::new(max.x, max.y, max.z)),
+                    EqFloat(Vec3::new(min.x, max.y, max.z)),
+                ],
+                normal: EqFloat(FACE_ORDER[0].to_vec3()),
+            }) },
+            if !faces.contains(FACE_ORDER[1].to_flag()) { None } else { Some(Self {
+                greedy_mesh_axes: UAxisFlags::all().difference(UAxisFlags::Y),
+                vertices: [
+                    EqFloat(Vec3::new(min.x, min.y, min.z)),
+                    EqFloat(Vec3::new(max.x, min.y, min.z)),
+                    EqFloat(Vec3::new(max.x, min.y, max.z)),
+                    EqFloat(Vec3::new(min.x, min.y, max.z)),
+                ],
+                normal: EqFloat(FACE_ORDER[1].to_vec3()),
+            }) },
+            if !faces.contains(FACE_ORDER[2].to_flag()) { None } else { Some(Self {
+                greedy_mesh_axes: UAxisFlags::all().difference(UAxisFlags::X),
+                vertices: [
+                    EqFloat(Vec3::new(max.x, min.y, min.z)),
+                    EqFloat(Vec3::new(max.x, min.y, max.z)),
+                    EqFloat(Vec3::new(max.x, max.y, max.z)),
+                    EqFloat(Vec3::new(max.x, max.y, min.z)),
+                ],
+                normal: EqFloat(FACE_ORDER[2].to_vec3()),
+            }) },
+            if !faces.contains(FACE_ORDER[3].to_flag()) { None } else { Some(Self {
+                greedy_mesh_axes: UAxisFlags::all().difference(UAxisFlags::X),
+                vertices: [
+                    EqFloat(Vec3::new(min.x, min.y, min.z)),
+                    EqFloat(Vec3::new(min.x, min.y, max.z)),
+                    EqFloat(Vec3::new(min.x, max.y, max.z)),
+                    EqFloat(Vec3::new(min.x, max.y, min.z)),
+                ],
+                normal: EqFloat(FACE_ORDER[3].to_vec3()),
+            }) },
+            if !faces.contains(FACE_ORDER[4].to_flag()) { None } else { Some(Self {
+                greedy_mesh_axes: UAxisFlags::all().difference(UAxisFlags::Z),
+                vertices: [
+                    EqFloat(Vec3::new(min.x, min.y, max.z)),
+                    EqFloat(Vec3::new(min.x, max.y, max.z)),
+                    EqFloat(Vec3::new(max.x, max.y, max.z)),
+                    EqFloat(Vec3::new(max.x, min.y, max.z)),
+                ],
+                normal: EqFloat(FACE_ORDER[4].to_vec3()),
+            }) },
+            if !faces.contains(FACE_ORDER[5].to_flag()) { None } else { Some(Self {
+                greedy_mesh_axes: UAxisFlags::all().difference(UAxisFlags::Z),
+                vertices: [
+                    EqFloat(Vec3::new(min.x, min.y, min.z)),
+                    EqFloat(Vec3::new(min.x, max.y, min.z)),
+                    EqFloat(Vec3::new(max.x, max.y, min.z)),
+                    EqFloat(Vec3::new(max.x, min.y, min.z)),
+                ],
+                normal: EqFloat(FACE_ORDER[5].to_vec3()),
+            }) },
+        ]
+    }
+
+    /// Maps a `[Option<Self>; N]` to `[Self; N]` by calling `Option::unwrap` on each value.
+    const fn unwrap_all<const N: usize>(wrapped: [Option<Self>; N]) -> [Self; N] {
+        let mut unwrapped = [MaybeUninit::uninit(); N];
+        let mut i = 0;
+        while i < N {
+            unwrapped[i] = MaybeUninit::new(wrapped[i].unwrap());
+            i += 1;
+        }
+        // Probably safe
+        unsafe { (&unwrapped as *const [MaybeUninit<_>; N] as *const [Self; N]).read() }
+    }
+}
+
+#[derive(Resource, Debug)]
+pub struct BlockQuadBindGroup {
+    pub layout: wgpu::BindGroupLayout,
+    pub bind_group: Option<wgpu::BindGroup>,
+}
+
+impl FromWorld for BlockQuadBindGroup {
+    fn from_world(world: &mut World) -> Self {
+        let main_device = world.resource::<MainDevice>();
+
+        let layout = main_device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("BlockQuadBindGroup::layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer { 
+                    ty: wgpu::BufferBindingType::Storage { read_only: true }, 
+                    has_dynamic_offset: false, 
+                    min_binding_size: None, 
+                },
+                count: None,
+            }],
+        });
+
+        Self {
+            layout,
+            bind_group: None,
+        }
+    }
+}
+
 /// Resource used to lookup block textures. 
+/// 
+/// Indexes returned can be used to get the corresponding texture from [`BlockTextureBindGroup::textures`].
 #[derive(Resource, Clone, Debug, Deref)]
 pub struct BlockTextureLookup(HashMap<NamespacedString, usize>);
 
@@ -549,4 +725,15 @@ pub fn read_mod_block_textures(
             }
         ],
     });
+}
+
+#[expect(unused, reason = "havent actually written this function, waiting until we have a parse-able block model type")]
+pub fn read_block_models(
+    mut commands: Commands,
+    block_texture_lookup: Res<BlockTextureLookup>,
+    loaded_mods: Res<SharedLoadedModEntries>, 
+    // main_device: Res<MainDevice>,
+    // main_queue: Res<MainQueue>,
+) {
+    // TODO: actually read models
 }

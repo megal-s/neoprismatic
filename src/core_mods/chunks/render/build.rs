@@ -1,7 +1,7 @@
 use bitflags::bitflags_match;
-use glam::{U8Vec2, U8Vec3, U16Vec4, USizeVec3};
+use glam::{U8Vec2, U8Vec3, USizeVec3};
 
-use crate::{axis::{IAxis, IAxisFlags, UAxis, UAxisFlags}, core_mods::chunks::{ChunkContents, LENGTH, LENGTH_SQ, PADDED_LENGTH, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockModelLookup, BlockRenderData, SharedBlockModelLookup, SharedBlockQuadStore}, position::{ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}}};
+use crate::{axis::{IAxis, IAxisFlags, UAxis, UAxisFlags}, core_mods::chunks::{ChunkContents, LENGTH, LENGTH_SQ, PADDED_LENGTH, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockModelLookup, BlockModelPartTextureDetails, BlockRenderData, SharedBlockModelLookup, SharedBlockQuadStore}, position::{ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}, render::GpuChunkQuad}};
 
 pub struct ChunkMeshingContext {
     pub chunks: [Option<ChunkContents<BlockRenderData>>; 3*3*3],
@@ -19,7 +19,7 @@ impl ChunkMeshingContext {
 
 #[derive(Clone, Default, Debug)]
 pub struct ChunkMesh {
-    pub quads: Vec<ChunkMeshQuad>,
+    pub quads: Vec<(BlockModelLayer, GpuChunkQuad)>,
     pub layer_end_indices: [usize; 5],
     pub layers: BlockModelLayerFlags,
 }
@@ -74,11 +74,11 @@ impl ChunkMesh {
         // TODO: mesh unaligned faces
 
         // Quads must be sorted by layer for rendering.
-        quads.sort_by_key(|a| a.layer);
+        quads.sort_unstable_by_key(|(layer, _)| *layer);
         let mut layer_end_indices = [0; _];
         let mut last = 0;
         for (i, end_index) in layer_end_indices.iter_mut().enumerate() {
-            last = quads[last..].partition_point(|q| q.layer < BlockModelLayer::try_from(i + 1).unwrap());
+            last = quads[last..].partition_point(|(layer, _)| *layer < BlockModelLayer::try_from(i + 1).unwrap());
             *end_index = last;
         }
 
@@ -108,7 +108,7 @@ impl ChunkMesh {
         horizontal_merged: &mut [u32; LENGTH_SQ],
         vertical_merged: &mut [u32; LENGTH],
         render_masks: &[u32; LENGTH_SQ * 7],
-        quads: &mut Vec<ChunkMeshQuad>,
+        quads: &mut Vec<(BlockModelLayer, GpuChunkQuad)>,
     ) {
         // Offset needed to target this specific face's mask.
         let face_offset = face_index * LENGTH_SQ;
@@ -201,8 +201,7 @@ impl ChunkMesh {
                     for (part, quad) in model.parts[range].iter().filter_map(|part| Some((part, context.quad_lookup.get(part.quad_index as usize)?))) {
                         Self::push_y_face(
                             part.quad_index,
-                            part.texture_index,
-                            part.uv_coords,
+                            part.texture_details,
                             quad_translation,
                             quad_size,
                             greedy_mesh_face,
@@ -219,59 +218,58 @@ impl ChunkMesh {
     #[expect(clippy::too_many_arguments)]
     pub fn push_y_face(
         quad_index: u32,
-        texture_index: u32,
-        uv_coords: U16Vec4,
+        texture_details: BlockModelPartTextureDetails,
         translation: U8Vec3,
         size: U8Vec2,
         face: u8,
         layer: BlockModelLayer,
         greedy_mesh_axes: UAxisFlags,
-        quads: &mut Vec<ChunkMeshQuad>,
+        quads: &mut Vec<(BlockModelLayer, GpuChunkQuad)>,
     ) {
         bitflags_match!(greedy_mesh_axes & (UAxisFlags::X | UAxisFlags::Z), {
-            UAxisFlags::X | UAxisFlags::Z => quads.push(ChunkMeshQuad { 
-                layer,
+            UAxisFlags::X | UAxisFlags::Z => quads.push((layer, GpuChunkQuad { 
                 quad_index, 
-                texture_index, 
-                uv_coords,
-                translation: ChunkMeshQuad::pack_translation(translation), 
-                greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size, face), 
-            }),
+                texture_index: texture_details.index, 
+                texture_subsection: texture_details.subsection,
+                texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
+                translation: GpuChunkQuad::pack_translation(translation), 
+                greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size, face), 
+            })),
             UAxisFlags::X => {
                 for z in 0..=size.y {
-                    quads.push(ChunkMeshQuad { 
-                        layer,
+                    quads.push((layer, GpuChunkQuad {
                         quad_index, 
-                        texture_index, 
-                        uv_coords,
-                        translation: ChunkMeshQuad::pack_translation(translation.with_z(translation.z + z)), 
-                        greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size.with_y(0), face), 
-                    });
+                        texture_index: texture_details.index, 
+                        texture_subsection: texture_details.subsection,
+                        texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
+                        translation: GpuChunkQuad::pack_translation(translation.with_z(translation.z + z)), 
+                        greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size.with_y(0), face), 
+                    }));
                 }
             },
             UAxisFlags::Z => {
                 for x in 0..=size.x {
-                    quads.push(ChunkMeshQuad { 
-                        layer,
+                    quads.push((layer, GpuChunkQuad {
                         quad_index, 
-                        texture_index, 
-                        uv_coords,
-                        translation: ChunkMeshQuad::pack_translation(translation.with_x(translation.x + x)), 
-                        greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size.with_x(0), face), 
-                    });
+                        texture_index: texture_details.index, 
+                        texture_subsection: texture_details.subsection,
+                        texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
+                        translation: GpuChunkQuad::pack_translation(translation.with_x(translation.x + x)), 
+                        greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size.with_x(0), face), 
+                    }));
                 }
             },
             _ => {
                 for x in 0..=size.x {
                     for z in 0..=size.y {
-                        quads.push(ChunkMeshQuad { 
-                            layer,
+                        quads.push((layer, GpuChunkQuad { 
                             quad_index, 
-                            texture_index, 
-                            uv_coords,
-                            translation: ChunkMeshQuad::pack_translation(translation + U8Vec3::new(x, 0, z)), 
-                            greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(U8Vec2::ZERO, face), 
-                        });
+                            texture_index: texture_details.index, 
+                            texture_subsection: texture_details.subsection,
+                            texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
+                            translation: GpuChunkQuad::pack_translation(translation + U8Vec3::new(x, 0, z)), 
+                            greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(U8Vec2::ZERO, face), 
+                        }));
                     }
                 }
             },
@@ -285,7 +283,7 @@ impl ChunkMesh {
         face_index: usize,
         horizontal_merged: &mut [u32; LENGTH_SQ],
         render_masks: &[u32; LENGTH_SQ * 7],
-        quads: &mut Vec<ChunkMeshQuad>,
+        quads: &mut Vec<(BlockModelLayer, GpuChunkQuad)>,
     ) {
         fn swap_index<const IS_X: bool>(x: usize, y: usize, z: usize) -> u64 {
             let (x, z) = match IS_X {
@@ -395,8 +393,7 @@ impl ChunkMesh {
                         match IS_X {
                             true => Self::push_x_face(
                                 part.quad_index,
-                                part.texture_index,
-                                part.uv_coords,
+                                part.texture_details,
                                 quad_translation,
                                 quad_size,
                                 greedy_mesh_face,
@@ -406,8 +403,7 @@ impl ChunkMesh {
                             ),
                             false => Self::push_z_face(
                                 part.quad_index,
-                                part.texture_index,
-                                part.uv_coords,
+                                part.texture_details,
                                 quad_translation,
                                 quad_size,
                                 greedy_mesh_face,
@@ -425,59 +421,58 @@ impl ChunkMesh {
     #[expect(clippy::too_many_arguments)]
     pub fn push_x_face(
         quad_index: u32,
-        texture_index: u32,
-        uv_coords: U16Vec4,
+        texture_details: BlockModelPartTextureDetails,
         translation: U8Vec3,
         size: U8Vec2,
         face: u8,
         layer: BlockModelLayer,
         greedy_mesh_axes: UAxisFlags,
-        quads: &mut Vec<ChunkMeshQuad>,
+        quads: &mut Vec<(BlockModelLayer, GpuChunkQuad)>,
     ) {
         bitflags_match!(greedy_mesh_axes & (UAxisFlags::Y | UAxisFlags::Z), {
-            UAxisFlags::Y | UAxisFlags::Z => quads.push(ChunkMeshQuad { 
-                layer,
+            UAxisFlags::Y | UAxisFlags::Z => quads.push((layer, GpuChunkQuad { 
                 quad_index, 
-                texture_index, 
-                uv_coords,
-                translation: ChunkMeshQuad::pack_translation(translation), 
-                greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size, face), 
-            }),
+                texture_index: texture_details.index, 
+                texture_subsection: texture_details.subsection,
+                texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
+                translation: GpuChunkQuad::pack_translation(translation), 
+                greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size, face), 
+            })),
             UAxisFlags::Y => {
                 for z in 0..size.y {
-                    quads.push(ChunkMeshQuad { 
-                        layer,
+                    quads.push((layer, GpuChunkQuad {
                         quad_index, 
-                        texture_index, 
-                        uv_coords,
-                        translation: ChunkMeshQuad::pack_translation(translation.with_z(translation.z + z)), 
-                        greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size.with_y(0), face), 
-                    });
+                        texture_index: texture_details.index, 
+                        texture_subsection: texture_details.subsection,
+                        texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
+                        translation: GpuChunkQuad::pack_translation(translation.with_z(translation.z + z)), 
+                        greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size.with_y(0), face), 
+                    }));
                 }
             },
             UAxisFlags::Z => {
                 for y in 0..size.x {
-                    quads.push(ChunkMeshQuad { 
-                        layer,
+                    quads.push((layer, GpuChunkQuad {
                         quad_index, 
-                        texture_index, 
-                        uv_coords,
-                        translation: ChunkMeshQuad::pack_translation(translation.with_y(translation.y + y)), 
-                        greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size.with_x(0), face), 
-                    });
+                        texture_index: texture_details.index, 
+                        texture_subsection: texture_details.subsection,
+                        texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
+                        translation: GpuChunkQuad::pack_translation(translation.with_y(translation.y + y)), 
+                        greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size.with_x(0), face), 
+                    }));
                 }
             },
             _ => {
                 for y in 0..=size.x {
                     for z in 0..=size.y {
-                        quads.push(ChunkMeshQuad { 
-                            layer,
+                        quads.push((layer, GpuChunkQuad {
                             quad_index, 
-                            texture_index, 
-                            uv_coords,
-                            translation: ChunkMeshQuad::pack_translation(translation + U8Vec3::new(0, y, z)), 
-                            greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(U8Vec2::ZERO, face), 
-                        });
+                            texture_index: texture_details.index, 
+                            texture_subsection: texture_details.subsection,
+                            texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
+                            translation: GpuChunkQuad::pack_translation(translation + U8Vec3::new(0, y, z)), 
+                            greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(U8Vec2::ZERO, face), 
+                        }));
                     }
                 }
             },
@@ -487,59 +482,58 @@ impl ChunkMesh {
     #[expect(clippy::too_many_arguments)]
     pub fn push_z_face(
         quad_index: u32,
-        texture_index: u32,
-        uv_coords: U16Vec4,
+        texture_details: BlockModelPartTextureDetails,
         translation: U8Vec3,
         size: U8Vec2,
         face: u8,
         layer: BlockModelLayer,
         greedy_mesh_axes: UAxisFlags,
-        quads: &mut Vec<ChunkMeshQuad>,
+        quads: &mut Vec<(BlockModelLayer, GpuChunkQuad)>,
     ) {
         bitflags_match!(greedy_mesh_axes & (UAxisFlags::X | UAxisFlags::Y), {
-            UAxisFlags::X | UAxisFlags::Y => quads.push(ChunkMeshQuad {
-                layer,
+            UAxisFlags::X | UAxisFlags::Y => quads.push((layer, GpuChunkQuad {
                 quad_index, 
-                texture_index, 
-                uv_coords,
-                translation: ChunkMeshQuad::pack_translation(translation), 
-                greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size, face), 
-            }),
+                texture_index: texture_details.index, 
+                texture_subsection: texture_details.subsection,
+                texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
+                translation: GpuChunkQuad::pack_translation(translation), 
+                greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size, face), 
+            })),
             UAxisFlags::X => {
                 for y in 0..=size.y {
-                    quads.push(ChunkMeshQuad { 
-                        layer,
+                    quads.push((layer, GpuChunkQuad {
                         quad_index, 
-                        texture_index, 
-                        uv_coords,
-                        translation: ChunkMeshQuad::pack_translation(translation.with_y(translation.y + y)), 
-                        greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size.with_x(0), face), 
-                    });
+                        texture_index: texture_details.index, 
+                        texture_subsection: texture_details.subsection,
+                        texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
+                        translation: GpuChunkQuad::pack_translation(translation.with_y(translation.y + y)), 
+                        greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size.with_x(0), face), 
+                    }));
                 }
             },
             UAxisFlags::Y => {
                 for x in 0..=size.x {
-                    quads.push(ChunkMeshQuad { 
-                        layer,
+                    quads.push((layer, GpuChunkQuad {
                         quad_index, 
-                        texture_index, 
-                        uv_coords,
-                        translation: ChunkMeshQuad::pack_translation(translation.with_x(translation.x + x)), 
-                        greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(size.with_y(0), face), 
-                    });
+                        texture_index: texture_details.index, 
+                        texture_subsection: texture_details.subsection,
+                        texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
+                        translation: GpuChunkQuad::pack_translation(translation.with_x(translation.x + x)), 
+                        greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size.with_y(0), face), 
+                    }));
                 }
             },
             _ => {
                 for x in 0..=size.x {
                     for y in 0..=size.y {
-                        quads.push(ChunkMeshQuad { 
-                            layer,
+                        quads.push((layer, GpuChunkQuad { 
                             quad_index, 
-                            texture_index, 
-                            uv_coords,
-                            translation: ChunkMeshQuad::pack_translation(translation + U8Vec3::new(x, y, 0)), 
-                            greedy_mesh_data: ChunkMeshQuad::pack_greedy_mesh_data(U8Vec2::ZERO, face), 
-                        });
+                            texture_index: texture_details.index, 
+                            texture_subsection: texture_details.subsection,
+                            texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
+                            translation: GpuChunkQuad::pack_translation(translation + U8Vec3::new(x, y, 0)), 
+                            greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(U8Vec2::ZERO, face), 
+                        }));
                     }
                 }
             },
@@ -656,40 +650,6 @@ impl ChunkMesh {
         }
 
         render_masks
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct ChunkMeshQuad {
-    /// What layer to render this quad to.
-    pub layer: BlockModelLayer,
-    /// Quad buffer index.
-    pub quad_index: u32,
-    /// UV buffer index.
-    pub texture_index: u32,
-    /// UV texture coordinates.
-    /// 
-    /// This is converted to a floating point number in the chunk shader where `0` is `0.0` and `u16::MAX` is `1.0`.
-    pub uv_coords: U16Vec4,
-    /// Packed xyz translation.
-    /// 
-    /// `3xu5`: `x & 0x1F | (y & 0x1F) << 5 | (z & 0x1F) << 10`.
-    pub translation: u16,
-    /// Packed greedy meshing data.
-    /// 
-    /// `2xu5 + u3`: `width & 0x1F | (height & 0x1F) << 5 | (face & 0x7) << 10`.
-    pub greedy_mesh_data: u16,
-}
-
-impl ChunkMeshQuad {
-    /// Packs a translation so that it may be used for [`translation`](Self::translation).
-    pub fn pack_translation(translation: U8Vec3) -> u16 {
-        (translation.x as u16 & 0x1F) | ((translation.y as u16 & 0x1F) << 5) | ((translation.z as u16 & 0x1F) << 10)
-    }
-
-    /// Packs greedy meshing data so that is may be used for [`greedy_mesh_data`](Self::greedy_mesh_data).
-    pub fn pack_greedy_mesh_data(size: U8Vec2, face: u8) -> u16 {
-        (size.x as u16 & 0x1F) | ((size.y as u16 & 0x1F) << 5) | ((face as u16 & 0x7) << 10)
     }
 }
 

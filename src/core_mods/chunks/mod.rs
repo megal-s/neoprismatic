@@ -5,7 +5,7 @@ use bevy_ecs::schedule::{IntoScheduleConfigs, SystemCondition};
 use glam::UVec3;
 use neoprismatic_proc_macro::{Deref, DerefMut};
 
-use crate::{backend::{ecs::render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, RenderAppLabel}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::HardcodedModEntry}}, bitvec::{BitVec, RunLengthBitVec}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::CORE_CAMERA_DETAILS, chunks::{block::{BlockEntry, render::{BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_mod_block_textures}}, position::{ChunkBlockIndex, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines}}}, num_traits::One};
+use crate::{backend::{ecs::render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, RenderAppLabel}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::HardcodedModEntry}}, bitvec::{BitVec, RunLengthBitVec}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::CORE_CAMERA_DETAILS, chunks::{block::{BlockEntry, render::{BlockQuadBindGroup, BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_block_models, read_mod_block_textures}}, position::{ChunkBlockIndex, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines}}}, num_traits::One};
 
 pub mod block;
 pub mod position;
@@ -50,14 +50,17 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
         .sub_app_mut(RenderAppLabel)
             .init_resource::<ChunkIndexBuffer>()
             .init_resource::<ChunkBindGroupLayouts>()
+            .init_resource::<BlockQuadBindGroup>()
             .init_resource::<BlockTextureLookup>()
             .init_resource::<BlockTextureBindGroup>()
             .add_systems(InitializeAssets, (
                 read_mod_block_textures.in_set(ReloadBlockAssets::ReadTextures),
+                read_block_models.in_set(ReloadBlockAssets::ReadModels).after(ReloadBlockAssets::ReadTextures),
                 ChunkRenderPipelines::init.after(ReloadBlockAssets::ReadTextures),
             ))
             .add_systems(ReloadAssets, (
                 read_mod_block_textures.in_set(ReloadBlockAssets::ReadTextures),
+                read_block_models.in_set(ReloadBlockAssets::ReadModels).after(ReloadBlockAssets::ReadTextures),
                 ChunkRenderPipelines::init
                     .after(ReloadBlockAssets::ReadTextures)
                     .run_if(BlockTextureBindGroup::layout_changed.or_else(MainSurfaceConfiguration::format_changed)),

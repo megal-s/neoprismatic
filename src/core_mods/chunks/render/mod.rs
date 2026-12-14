@@ -2,12 +2,12 @@ use std::{array, num::NonZeroU64};
 
 use bevy_ecs::{component::Component, query::Changed, resource::Resource, system::{Commands, Query, Res, ResMut}, world::{FromWorld, World}};
 use bytemuck::{Pod, Zeroable};
-use glam::{IVec3, U16Vec4};
+use glam::{BVec2, IVec3, U8Vec2, U8Vec3, U16Vec4};
 use hashbrown::HashMap;
 use neoprismatic_proc_macro::{Deref, DerefMut};
 use wgpu::{ShaderModule, util::DeviceExt, wgt::DrawIndexedIndirectArgs};
 
-use crate::{backend::ecs::render::{MainDevice, MainQueue, MainSurfaceConfiguration}, core_mods::{camera::CameraBindGroup, chunks::{LENGTH_CU, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockTextureBindGroup}, render::build::{ChunkMesh, ChunkMeshQuad}}}};
+use crate::{axis::AxisRotation, backend::ecs::render::{MainDevice, MainQueue, MainSurfaceConfiguration}, core_mods::{camera::CameraBindGroup, chunks::{LENGTH_CU, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockQuadBindGroup, BlockTextureBindGroup}, render::build::ChunkMesh}}};
 
 pub mod build;
 
@@ -31,8 +31,9 @@ impl ChunkRenderPipelines {
     /// Initializes [`ChunkRenderPipelines`].
     pub fn init(
         mut commands: Commands,
-        block_texture_bind_group: Res<BlockTextureBindGroup>,
         camera_bind_group: Res<CameraBindGroup>,
+        block_quad_bind_group: Res<BlockQuadBindGroup>,
+        block_texture_bind_group: Res<BlockTextureBindGroup>,
         chunk_bind_group_layouts: Res<ChunkBindGroupLayouts>,
         main_device: Res<MainDevice>,
         main_surface_configuration: Res<MainSurfaceConfiguration>,
@@ -45,8 +46,7 @@ impl ChunkRenderPipelines {
             shader,
             &[
                 Some(&camera_bind_group.layout),
-                // TODO: we need a bind group layout for the block quad store
-                None,
+                Some(&block_quad_bind_group.layout),
                 Some(&block_texture_bind_group.layout),
                 Some(&chunk_bind_group_layouts.data),
                 Some(&chunk_bind_group_layouts.quads),
@@ -61,8 +61,9 @@ impl ChunkRenderPipelines {
     /// Should be run if the surface configuration or any bind group layouts become outdated.
     pub fn reinit(
         existing: ResMut<Self>,
-        block_texture_bind_group: Res<BlockTextureBindGroup>,
         camera_bind_group: Res<CameraBindGroup>,
+        block_quad_bind_group: Res<BlockQuadBindGroup>,
+        block_texture_bind_group: Res<BlockTextureBindGroup>,
         chunk_bind_group_layouts: Res<ChunkBindGroupLayouts>,
         main_device: Res<MainDevice>,
         main_surface_configuration: Res<MainSurfaceConfiguration>,
@@ -71,8 +72,7 @@ impl ChunkRenderPipelines {
             existing.shader.clone(), 
             &[
                 Some(&camera_bind_group.layout),
-                // TODO: we need a bind group layout for the block quad store
-                None,
+                Some(&block_quad_bind_group.layout),
                 Some(&block_texture_bind_group.layout),
                 Some(&chunk_bind_group_layouts.data),
                 Some(&chunk_bind_group_layouts.quads),
@@ -361,7 +361,7 @@ impl ChunkDrawData {
 
     /// Adds new entries for the given position.
     pub fn add(&mut self, position: IVec3, quad_count: usize, layers: BlockModelLayerFlags, layer_end_indices: [usize; 5], device: &wgpu::Device) -> Option<(ChunkBindGroupDataBufferEntry, ChunkBindGroupInstanceBufferEntry)> {
-        let quad_size = (quad_count * size_of::<ChunkMeshQuad>()) as wgpu::BufferAddress;
+        let quad_size = (quad_count * size_of::<GpuChunkQuad>()) as wgpu::BufferAddress;
         if let Some(lookup_result) = self.lookup.get(&position) {
             let data_entry = self.data_entries.get_mut(lookup_result.data_entry_index).expect("ChunkBindGroupLookupResult containing invalid entry");
             let instance_entry = self.instance_entries.get_mut(lookup_result.instance_entry_index).expect("ChunkBindGroupLookupResult containing invalid entry");
@@ -637,20 +637,23 @@ pub struct ChunkBindGroupLookupResult {
 #[derive(Component, Default, Debug, Deref, DerefMut)]
 pub struct LastFrameChunkMeshes(pub HashMap<IVec3, Option<ChunkMesh>>);
 
-/// Per quad chunk data for use on the gpu. 
-/// 
-/// Also see [`ChunkMeshQuad`].
-#[repr(C)]
+/// Per quad chunk data for use on the gpu.
+#[repr(C, align(4))]
 #[derive(Pod, Zeroable, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct GpuChunkQuad {
-    /// Quad buffer index.
+    /// [`BlockQuadBindGroup`](crate::core_mods::chunks::block::render::BlockQuadBindGroup) buffer index.
     pub quad_index: u32,
-    /// Texture index.
+    /// [`BlockTextureBindGroup`](crate::core_mods::chunks::block::render::BlockTextureBindGroup) texture array index.
     pub texture_index: u32,
-    /// UV texture coordinates.
+    /// Subsection for the texture pointed to by [`texture_index`](Self::texture_index).
     /// 
     /// This is converted to a floating point number in the chunk shader where `0` is `0.0` and `u16::MAX` is `1.0`.
-    pub uv_coords: U16Vec4,
+    pub texture_subsection: U16Vec4,
+    // TODO: a lot of this is unused due to needing to match alignment we'll probably split this/combine it with other stuff in the future.
+    /// Packed rotation & flipped axes applied to the texture pointed to by [`texture_index`](Self::texture_index).
+    /// 
+    /// `2xu2`: `rotation & 0x2 | (flipped_axes & 0x2) << 2`.
+    pub texture_rotation: u32,
     /// Packed xyz translation.
     /// 
     /// `3xu5`: `x & 0x1F | (y & 0x1F) << 5 | (z & 0x1F) << 10`.
@@ -661,15 +664,20 @@ pub struct GpuChunkQuad {
     pub greedy_mesh_data: u16,
 }
 
-impl From<ChunkMeshQuad> for GpuChunkQuad {
-    fn from(value: ChunkMeshQuad) -> Self {
-        Self {
-            quad_index: value.quad_index,
-            texture_index: value.texture_index,
-            uv_coords: value.uv_coords,
-            translation: value.translation,
-            greedy_mesh_data: value.greedy_mesh_data,
-        }
+impl GpuChunkQuad {
+    /// Packs a texture's rotation and flipped axes so that they may be used for [`texture_rotation`](Self::texture_rotation).
+    pub fn pack_texture_rotation(rotation: AxisRotation, flipped_axes: BVec2) -> u32 {
+        (rotation as u32 & 0x2) | flipped_axes.bitmask() << 2
+    }
+    
+    /// Packs a translation so that it may be used for [`translation`](Self::translation).
+    pub fn pack_translation(translation: U8Vec3) -> u16 {
+        (translation.x as u16 & 0x1F) | ((translation.y as u16 & 0x1F) << 5) | ((translation.z as u16 & 0x1F) << 10)
+    }
+
+    /// Packs greedy meshing data so that is may be used for [`greedy_mesh_data`](Self::greedy_mesh_data).
+    pub fn pack_greedy_mesh_data(size: U8Vec2, face: u8) -> u16 {
+        (size.x as u16 & 0x1F) | ((size.y as u16 & 0x1F) << 5) | ((face as u16 & 0x7) << 10)
     }
 }
 
@@ -805,7 +813,8 @@ pub fn update_chunk_bind_groups(
                 for joined_entry in &modified[i..(i + joined_count)] {
                     quad_buffer_view
                         .slice(offset..(offset + joined_entry.buffer_data_entry.get_quad_data_capacity() as usize))
-                        .copy_from_slice(bytemuck::cast_slice(&joined_entry.mesh.quads.iter().map(|q| GpuChunkQuad::from(*q)).collect::<Vec<_>>()));
+                        // TODO: we should probably map this at the end of ChunkMesh::build (mesh building has no impact on frames, this function does).
+                        .copy_from_slice(bytemuck::cast_slice(&joined_entry.mesh.quads.iter().map(|q| q.1).collect::<Vec<_>>()));
                     offset += joined_entry.buffer_data_entry.get_quad_data_capacity() as usize;
                 }
             }
