@@ -66,6 +66,11 @@ impl UAxis {
         [Self::X, Self::Y, Self::Z]
     }
 
+    /// Returns an arary of `[Y, X, Z]`.
+    pub const fn yxz() -> [Self; 3] {
+        [Self::Y, Self::X, Self::Z]
+    }
+
     /// Returns this as its positively signed equivalent.
     pub const fn to_signed_pos(self) -> IAxis {
         match self {
@@ -201,6 +206,32 @@ impl IAxis {
         ]
     }
 
+    /// Returns an array of `[+Y, -Y, +X, -X, +Z, -Z]`.
+    pub const fn yxz() -> [Self; 6] {
+        [
+            Self::Y, Self::NegY,
+            Self::X, Self::NegX,
+            Self::Z, Self::NegZ,
+        ]
+    }
+
+    /// Returns the index of this variant in [`IAxis::xyz`].
+    pub const fn index_xyz(self) -> usize {
+        self as usize
+    }
+
+    /// Returns the index of this variant in [`IAxis::yxz`].
+    pub const fn index_yxz(self) -> usize {
+        match self {
+            IAxis::Y =>     0,
+            IAxis::NegY =>  1,
+            IAxis::X =>     2,
+            IAxis::NegX =>  3,
+            IAxis::Z =>     4,
+            IAxis::NegZ =>  5,
+        }
+    }
+    
     /// Returns an array of `[-Z, +X, +Z, -X]` that corresponds to `[North, East, South, West]`.
     pub const fn nesw() -> [Self; 4] {
         [Self::NegZ, Self::X, Self::Z, Self::NegX]
