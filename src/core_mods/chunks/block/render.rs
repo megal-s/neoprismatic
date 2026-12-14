@@ -27,14 +27,19 @@ pub struct BlockRenderData {
 #[derive(Resource, Default, Debug, Deref)]
 pub struct SharedBlockQuadStore(pub Arc<BlockQuadStore>);
 
-// TODO: generate common block quads and put em at fixed indices.
-#[derive(Default, Clone, Debug, Deref)]
+#[derive(Clone, Debug, Deref)]
 pub struct BlockQuadStore(pub Vec<BlockModelQuad>);
 
 impl BlockQuadStore {
     /// Returns the index of the quad to use for the given face of a full block.
     pub const fn full_block_index(face: IAxis) -> usize {
         face.index_yxz()
+    }
+}
+
+impl Default for BlockQuadStore {
+    fn default() -> Self {
+        Self(BlockModelQuad::FULL_BLOCK_QUADS.into())
     }
 }
 
@@ -65,9 +70,7 @@ impl BlockModelLookup {
 
     /// Returns the generic/fallback block model.
     pub fn get_generic() -> BlockModel {
-        // TODO: have this return the generic model associtated with GENERIC_ID/GENERIC_INDEX.
-        eprintln!("[BlockModelLookup] Currently no generic model!!");
-        BlockModel { parts: Default::default(), face_end_indices: Default::default() }
+        BlockModel::full_block_simple(BlockModelLayer::OpaqueNoBackface, BlockModelPartTextureDetails::default())
     }
 }
 
@@ -153,16 +156,21 @@ pub struct BlockModelPartTextureDetails {
 impl BlockModelPartTextureDetails {
     /// Subsection to use the full texture.
     pub const SUBSECTION_FULL: U16Vec4 = U16Vec4::new(0, 0, u16::MAX, u16::MAX);
-}
 
-impl Default for BlockModelPartTextureDetails {
-    fn default() -> Self {
+    /// Returns a set of texture details with everything default except the index.
+    pub const fn index_only(index: u32) -> Self {
         Self {
-            index: BlockTextureBindGroup::GENERIC_INDEX as u32,
+            index,
             subsection: Self::SUBSECTION_FULL,
             rotation: AxisRotation::R0,
             flipped_axes: BVec2::FALSE,
         }
+    }
+}
+
+impl Default for BlockModelPartTextureDetails {
+    fn default() -> Self {
+        Self::index_only(BlockTextureBindGroup::GENERIC_INDEX as u32)
     }
 }
 
