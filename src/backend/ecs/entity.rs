@@ -1,6 +1,6 @@
 //! Ecs types/systems used to manage/differentiate entities.
 
-use bevy_ecs::{component::Component, entity::Entity, lifecycle::HookContext, query::{With, Without}, resource::Resource, schedule::SystemSet, system::{Commands, Query, ResMut}, world::DeferredWorld};
+use bevy_ecs::{component::Component, entity::Entity, lifecycle::{HookContext, RemovedComponents}, query::{Changed, Or, With, Without}, resource::Resource, schedule::SystemSet, system::{Commands, Query, ResMut}, world::DeferredWorld};
 use neoprismatic_proc_macro::Deref;
 
 use crate::backend::ecs::extract::{Extracted, ExtractedMut};
@@ -200,4 +200,62 @@ pub(crate) fn sync_entity_counterparts(
         }
     });
     main_world_despawned.0.clear();
+}
+
+/// Trait for creating an instance this component's a main world counterpart.
+/// 
+/// Implementing [`FromCounterpartRef`] on any type `T` will also implement [`AsCounterpart<T>`] on `<T as FromCounterpartRef>::Src`, thus it is generally preferred you implement [`FromCounterpartRef`].<br>
+/// Prefer using [`AsCounterpart`] over [`FromCounterpartRef`] when specifying trait bounds to ensure types that only implement [`AsCounterpart`] can be used as well.
+/// 
+/// See [`create_component_counterparts`] for a way to apply this when needed.
+pub trait FromCounterpartRef: Component {
+    type Src: Component;
+
+    /// Creates an instance of this from a reference to `Src`.
+    fn from_counterpart(source: &Self::Src, main_world_entity: MainWorldEntity, render_world_entity: RenderWorldEntity) -> Self;
+}
+
+/// Trait for creating a render world counterpart of this component.
+/// 
+/// Implementing [`FromCounterpartRef`] on any type `T` will also implement [`AsCounterpart<T>`] on `<T as FromCounterpartRef>::Src`, thus it is generally preferred you implement [`FromCounterpartRef`].<br>
+/// Prefer using [`AsCounterpart`] over [`FromCounterpartRef`] when specifying trait bounds to ensure types that only implement [`AsCounterpart`] can be used as well.
+/// 
+/// See [`create_component_counterparts`] for a way to apply this when needed.
+pub trait AsCounterpart<Dst: Component>: Component {
+    /// Creates an instance of Dst from a reference to this.
+    fn as_counterpart(&self, main_world_entity: MainWorldEntity, render_world_entity: RenderWorldEntity) -> Dst;
+}
+
+impl<T: FromCounterpartRef> AsCounterpart<T> for T::Src {
+    fn as_counterpart(&self, main_world_entity: MainWorldEntity, render_world_entity: RenderWorldEntity) -> T {
+        T::from_counterpart(self, main_world_entity, render_world_entity)
+    }
+}
+
+// TODO: consider implementing derive macro for cloning Src and running From<&Src>.
+/// Extracts components of type `Src` and inserts a component of type `Dst` onto their [`RenderWorldCounterpart`].
+/// 
+/// This **MUST** be run after [`SyncEntityCounterpartsSystem`] to function correctly.
+#[expect(clippy::type_complexity)]
+pub fn create_component_counterparts<Src, Dst>(
+    mut commands: Commands,
+    main_world_components: Extracted<Query<(Entity, &RenderWorldCounterpart, &Src), Or<(Changed<Src>, Changed<RenderWorldCounterpart>)>>>,
+    render_world_counterparts: Extracted<Query<&RenderWorldCounterpart>>,
+    mut removed_main_world_components: ExtractedMut<RemovedComponents<Src>>,
+) 
+where 
+    Src: Component + AsCounterpart<Dst>,
+    Dst: Component,
+{
+    removed_main_world_components.read().for_each(|main_world_entity| {
+        if let Ok(render_world_counterpart) = render_world_counterparts.get(main_world_entity)
+        && let Ok(mut render_world_entity_ref) = commands.get_entity(*render_world_counterpart.get()) {
+            render_world_entity_ref.remove::<Dst>();
+        }
+    });
+    main_world_components.into_iter().for_each(|(main_world_entity, render_world_counterpart, source)| {
+        if let Ok(mut render_world_entity_ref) = commands.get_entity(*render_world_counterpart.get()) {
+            render_world_entity_ref.insert(source.as_counterpart(MainWorldEntity(main_world_entity), render_world_counterpart.get()));
+        }
+    });
 }
