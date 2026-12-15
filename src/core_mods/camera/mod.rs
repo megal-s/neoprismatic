@@ -6,7 +6,7 @@ use glam::{Mat4, camera::rh};
 use hashbrown::HashMap;
 use wgpu::util::DeviceExt;
 
-use crate::{backend::{ecs::{entity::{MainWorldEntity, RenderWorldReplicated}, extract::{Extract, Extracted, ExtractedMut}, render::{LastMainSurfaceConfiguration, MainDevice, MainQueue, MainSurfaceConfiguration, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::HardcodedModEntry}, transform::AffineTransform }, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CAMERA, SOURCE}};
+use crate::{backend::{ecs::{entity::{FromCounterpartRef, MainWorldEntity, RenderWorldReplicated, SyncEntityCounterpartsSystem, create_component_counterparts}, extract::{Extract, Extracted, ExtractedMut}, render::{LastMainSurfaceConfiguration, MainDevice, MainQueue, MainSurfaceConfiguration, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::HardcodedModEntry}, transform::AffineTransform }, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CAMERA, SOURCE}};
 
 pub const CORE_CAMERA_DETAILS: HardcodedModEntry = HardcodedModEntry {
     mod_id: IdStr::try_new_const(MOD_ID_CAMERA).unwrap(),
@@ -28,7 +28,10 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
         .add_systems(Update, UpdateAspectRatioOnSurfaceChange::<LastMainSurfaceConfiguration, MainSurfaceConfiguration>::update_changed_aspect_ratios())
         .sub_app_mut(RenderAppLabel)
             .init_resource::<CameraBindGroup>()
-            .add_systems(Extract, extract_camera_view_projections.in_set(CameraExtractSystem))
+            .add_systems(Extract, (
+                extract_camera_view_projections.in_set(CameraExtractSystem),
+                create_component_counterparts::<MainCamera, MainCamera>.after(SyncEntityCounterpartsSystem),
+            ))
             .configure_sets(Render, CameraSystems::UpdateAspectRatios.in_set(RenderSystems::Prepare))
             .add_systems(Render, update_camera_bind_group.run_if(resource_changed::<CameraBindGroup>).in_set(CameraSystems::UpdateAspectRatios));
     
@@ -84,7 +87,7 @@ where
 
 /// Component used to indicate a camera should be used for the main display.
 #[derive(Component, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-#[require(Camera)]
+#[require(RenderWorldReplicated, Camera)]
 pub struct MainCamera {
     /// Priority of this camera, lower is prioritized.
     /// 
@@ -92,15 +95,37 @@ pub struct MainCamera {
     pub priority: u32,
 }
 
+impl MainCamera {
+    /// Common value to be used for cameras with low priority.
+    pub const LOW_PRIORITY: u32 = 150;
+
+    /// Common value to be used for cameras with standard priority.
+    pub const DEFAULT_PRIORITY: u32 = 100;
+    
+    /// Common value to be used for cameras with high priority.
+    pub const HIGH_PRIORITY: u32 = 50;
+
+    /// Common value to be used for the player's camera.
+    pub const PLAYER_PRIORITY: u32 = 40;
+}
+
 impl Default for MainCamera {
     fn default() -> Self {
-        Self { priority: 100 }
+        Self { priority: Self::DEFAULT_PRIORITY }
+    }
+}
+
+impl FromCounterpartRef for MainCamera {
+    type Src = Self;
+
+    fn from_counterpart(source: &Self::Src, _main_world_entity: MainWorldEntity, _render_world_entity: crate::backend::ecs::entity::RenderWorldEntity) -> Self {
+        *source
     }
 }
 
 /// 3D perspective camera component.
 #[derive(Component, Clone, Debug)]
-#[require(RenderWorldReplicated, AffineTransform)]
+#[require(AffineTransform)]
 pub struct Camera {
     /// The field of view on the y axis, in radians.
     pub fov_y_radians: f32,
@@ -143,6 +168,11 @@ impl CameraBindGroup {
 
     /// Buffer usages used for the bind group's buffer.
     pub const BUFFER_USAGES: wgpu::BufferUsages = wgpu::BufferUsages::UNIFORM.union(wgpu::BufferUsages::COPY_DST);
+
+    /// Returns the buffer offset the camera associated with the given main world entity.
+    pub fn get_offset(&self, main_world_entity: &MainWorldEntity) -> Option<wgpu::BufferAddress> {
+        Some(self.lookup.get(main_world_entity)?.1? as wgpu::BufferAddress * self.alignment)
+    }
 }
 
 impl FromWorld for CameraBindGroup {
@@ -204,7 +234,7 @@ pub fn extract_camera_view_projections(
     mut removed_main_world_cameras: ExtractedMut<RemovedComponents<Camera>>,
 ) {
     removed_main_world_cameras.read().for_each(|main_world_entity| { camera_bind_group.lookup.remove(&MainWorldEntity(main_world_entity)); });
-    main_world_cameras.iter().for_each(|(main_world_entity, camera, transform)| {
+    main_world_cameras.into_iter().for_each(|(main_world_entity, camera, transform)| {
         let proj = rh::proj::directx::perspective(camera.fov_y_radians, camera.aspect_ratio, camera.z_near, camera.z_far);
         let view = Mat4::from(transform.inverse());
         camera_bind_group.lookup.insert(MainWorldEntity(main_world_entity), (
