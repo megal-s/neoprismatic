@@ -5,9 +5,10 @@ use bevy_ecs::schedule::{IntoScheduleConfigs, SystemCondition};
 use glam::UVec3;
 use neoprismatic_proc_macro::{Deref, DerefMut};
 
-use crate::{backend::{ecs::render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, RenderAppLabel}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::HardcodedModEntry}}, bitvec::{BitVec, RunLengthBitVec}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::CORE_CAMERA_DETAILS, chunks::{block::{BlockEntry, render::{BlockQuadBindGroup, BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_block_models, read_mod_block_textures}}, position::{ChunkBlockIndex, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines}}}, num_traits::One};
+use crate::{backend::{ecs::{entity::{SyncEntityCounterpartsSystem, create_component_counterparts}, extract::Extract, render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::HardcodedModEntry}}, bitvec::{BitVec, RunLengthBitVec}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::CORE_CAMERA_DETAILS, chunks::{block::{BlockEntry, render::{BlockQuadBindGroup, BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_block_models, read_mod_block_textures}}, level::{LevelEntityLookup, LevelId, LevelOwned, render::recreate_level_depth_textures}, position::{ChunkBlockIndex, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines, draw_chunk_meshes}}}, num_traits::One};
 
 pub mod block;
+pub mod level;
 pub mod position;
 pub mod render;
 
@@ -44,15 +45,29 @@ pub const PADDED_LENGTH: usize = LENGTH + 2;
 pub const PADDED_LENGTH_SQ: usize = PADDED_LENGTH * PADDED_LENGTH;
 
 pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app: &mut BevyApp) -> anyhow::Result<()> {
+    // Reset next level id.
+    level::NEXT_LEVEL_ID.store(0, std::sync::atomic::Ordering::SeqCst);
+    
+    // Explicitly specify LevelId component hooks so we can have differing hooks in both the main and render world. 
+    bevy_app.world_mut().register_component_hooks::<LevelId>()
+        .on_insert(LevelId::on_insert_common)
+        .on_remove(LevelId::on_remove_common);
+    bevy_app.sub_app_mut(RenderAppLabel).world_mut().register_component_hooks::<LevelId>()
+        .on_add(LevelId::on_add_render)
+        .on_insert(LevelId::on_insert_common)
+        .on_remove(LevelId::on_remove_render);
+    
     bevy_app
         .init_resource::<SharedBlockQuadStore>()
         .init_resource::<SharedBlockModelLookup>()
+        .init_resource::<LevelEntityLookup>()
         .sub_app_mut(RenderAppLabel)
             .init_resource::<ChunkIndexBuffer>()
             .init_resource::<ChunkBindGroupLayouts>()
             .init_resource::<BlockQuadBindGroup>()
             .init_resource::<BlockTextureLookup>()
             .init_resource::<BlockTextureBindGroup>()
+            .init_resource::<LevelEntityLookup>()
             .add_systems(InitializeAssets, (
                 read_mod_block_textures.in_set(ReloadBlockAssets::ReadTextures),
                 read_block_models.in_set(ReloadBlockAssets::ReadModels).after(ReloadBlockAssets::ReadTextures),
@@ -64,6 +79,15 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
                 ChunkRenderPipelines::init
                     .after(ReloadBlockAssets::ReadTextures)
                     .run_if(BlockTextureBindGroup::layout_changed.or_else(MainSurfaceConfiguration::format_changed)),
+            ))
+            .add_systems(Render, (
+                // TODO: put both of these into their own system sets
+                recreate_level_depth_textures.run_if(MainSurfaceConfiguration::dimensions_changed).in_set(RenderSystems::Prepare),
+                draw_chunk_meshes.in_set(RenderSystems::Draw),
+            ))
+            .add_systems(Extract, (
+                create_component_counterparts::<LevelId, LevelId>.after(SyncEntityCounterpartsSystem),
+                create_component_counterparts::<LevelOwned, LevelOwned>.after(SyncEntityCounterpartsSystem),
             ));
     Ok(())
 }

@@ -1,17 +1,16 @@
 use std::{array, num::NonZeroU64};
 
-use bevy_ecs::{component::Component, query::Changed, resource::Resource, system::{Commands, Query, Res, ResMut}, world::{FromWorld, World}};
+use bevy_ecs::{component::Component, query::Changed, resource::Resource, system::{Commands, Populated, Query, Res, ResMut}, world::{FromWorld, World}};
 use bytemuck::{Pod, Zeroable};
 use glam::{BVec2, IVec3, U8Vec2, U8Vec3, U16Vec4};
 use hashbrown::HashMap;
 use neoprismatic_proc_macro::{Deref, DerefMut};
 use wgpu::{ShaderModule, util::DeviceExt, wgt::DrawIndexedIndirectArgs};
 
-use crate::{axis::AxisRotation, backend::ecs::render::{MainDevice, MainQueue, MainSurfaceConfiguration}, core_mods::{camera::CameraBindGroup, chunks::{LENGTH_CU, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockQuadBindGroup, BlockTextureBindGroup}, render::build::ChunkMesh}}};
+use crate::{axis::AxisRotation, backend::ecs::{entity::MainWorldCounterpart, render::{MainDevice, MainQueue, MainSurfaceConfiguration, MainSurfaceTexture}}, core_mods::{camera::{CameraBindGroup, MainCamera}, chunks::{LENGTH_CU, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockQuadBindGroup, BlockTextureBindGroup}, level::{LevelEntityLookup, LevelOwned, render::LevelDepthTexture}, render::build::ChunkMesh}}};
 
 pub mod build;
 
-// TODO: actually initialize all of this.
 /// Render pipelines used for rendering chunk meshes.
 #[derive(Resource)]
 pub struct ChunkRenderPipelines {
@@ -956,4 +955,159 @@ pub fn update_chunk_bind_groups(
     });
 
     index_buffer.grow(highest_quad_count, &main_device);
+}
+
+#[expect(clippy::too_many_arguments)]
+pub fn draw_chunk_meshes(
+    chunk_render_pipelines: Res<ChunkRenderPipelines>,
+    chunk_index_buffer: Res<ChunkIndexBuffer>,
+    block_quad_bind_group: Res<BlockQuadBindGroup>,
+    block_texture_bind_group: Res<BlockTextureBindGroup>,
+    camera_bind_group: Res<CameraBindGroup>,
+    main_surface_texture: Res<MainSurfaceTexture>,
+    main_device: Res<MainDevice>,
+    main_queue: Res<MainQueue>,
+
+    level_entity_lookup: Res<LevelEntityLookup>,
+    main_cameras: Populated<(&MainCamera, &LevelOwned, &MainWorldCounterpart)>,
+    draw_data: Populated<(&ChunkDrawData, &LevelDepthTexture)>,
+) {
+    let Some((_, camera_level_owned, camera_main_world_counterpart)) = main_cameras.iter().min_by_key(|(m, _, _)| **m) else {
+        return;
+    };
+    let Some(main_camera_buffer_offset) = camera_bind_group.get_offset(&camera_main_world_counterpart.get()) else {
+        return;
+    };
+
+    let Some(level_entity) = level_entity_lookup.lookup(*camera_level_owned) else {
+        return;
+    };
+    let Ok((chunk_draw_data, level_depth_texture)) = draw_data.get(level_entity) else {
+        return;
+    };
+
+    // Nothing to draw so we'll just skip drawing.
+    if chunk_draw_data.layer_end_indices[5] == 0 {
+        return;
+    }
+
+    // TODO: better naming
+    let (Some(block_quad_bind_group_bg), Some(chunk_draw_data_chunk_bg), Some(chunk_draw_data_quad_bg)) = (
+        block_quad_bind_group.bind_group.as_ref(), 
+        chunk_draw_data.chunk_data_bind_group.as_ref(), 
+        chunk_draw_data.quad_data_bind_group.as_ref(),
+    ) else {
+        return;
+    };
+
+    let view = main_surface_texture.texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = main_device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("draw_chunk_meshes::encoder") });
+
+    let draw_opaque_and_cutout = chunk_draw_data.layer_end_indices[3] - chunk_draw_data.layer_end_indices[0] > 0;
+    if draw_opaque_and_cutout {
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { 
+            label: Some("ChunkRenderPipelines::opaque/cutout pass"), 
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { 
+                view: &view, 
+                depth_slice: None, 
+                resolve_target: None, 
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })], 
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { 
+                view: &level_depth_texture.view, 
+                depth_ops: Some(wgpu::Operations { 
+                    load: wgpu::LoadOp::Clear(1.),
+                    store: wgpu::StoreOp::Store,
+                }), 
+                stencil_ops: None,
+            }), 
+            timestamp_writes: None, 
+            occlusion_query_set: None, 
+            multiview_mask: None, 
+        });
+
+        render_pass.set_bind_group(0, Some(&camera_bind_group.bind_group), &[main_camera_buffer_offset as u32]);
+        render_pass.set_bind_group(1, Some(block_quad_bind_group_bg), &[]);
+        render_pass.set_bind_group(2, Some(&block_texture_bind_group.bind_group), &[]);
+        render_pass.set_bind_group(3, Some(chunk_draw_data_chunk_bg), &[]);
+        render_pass.set_bind_group(4, Some(chunk_draw_data_quad_bg), &[]);
+
+        render_pass.set_vertex_buffer(0, chunk_draw_data.instance_buffer.slice(..));
+        render_pass.set_index_buffer(chunk_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        
+        let pipelines = [
+            &chunk_render_pipelines.opaque, 
+            &chunk_render_pipelines.opaque_backface_culled, 
+            &chunk_render_pipelines.opaque, 
+            &chunk_render_pipelines.opaque_backface_culled,
+        ];
+        let mut last = 0;
+        for (i, end_index) in chunk_draw_data.layer_end_indices[0..4].iter().copied().enumerate() {
+            if end_index - last > 0 {
+                render_pass.set_pipeline(pipelines[i]);
+                render_pass.multi_draw_indexed_indirect(
+                    &chunk_draw_data.draw_args_buffer, 
+                    (last * size_of::<DrawIndexedIndirectArgs>()) as wgpu::BufferAddress, 
+                    (end_index - last) as u32,
+                );
+                last = end_index;
+            }
+        }
+    }
+
+    if chunk_draw_data.layer_end_indices[5] - chunk_draw_data.layer_end_indices[3] > 0 {
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { 
+            label: Some("ChunkRenderPipelines::transparent pass"), 
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { 
+                view: &view, 
+                depth_slice: None, 
+                resolve_target: None, 
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })], 
+            depth_stencil_attachment: if draw_opaque_and_cutout { None } else { 
+                Some(wgpu::RenderPassDepthStencilAttachment { 
+                    view: &level_depth_texture.view, 
+                    depth_ops: None, 
+                    stencil_ops: None,
+                }) 
+            }, 
+            timestamp_writes: None, 
+            occlusion_query_set: None, 
+            multiview_mask: None, 
+        });
+
+        render_pass.set_bind_group(0, Some(&camera_bind_group.bind_group), &[main_camera_buffer_offset as u32]);
+        render_pass.set_bind_group(1, Some(block_quad_bind_group_bg), &[]);
+        render_pass.set_bind_group(2, Some(&block_texture_bind_group.bind_group), &[]);
+        render_pass.set_bind_group(3, Some(chunk_draw_data_chunk_bg), &[]);
+        render_pass.set_bind_group(4, Some(chunk_draw_data_quad_bg), &[]);
+
+        render_pass.set_vertex_buffer(0, chunk_draw_data.instance_buffer.slice(..));
+        render_pass.set_index_buffer(chunk_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+
+        let pipelines = [
+            &chunk_render_pipelines.transparent, 
+            &chunk_render_pipelines.transparent_backface_culled,
+        ];
+        let mut last = 0;
+        for (i, end_index) in chunk_draw_data.layer_end_indices[4..6].iter().copied().enumerate() {
+            if end_index - last > 0 {
+                render_pass.set_pipeline(pipelines[i]);
+                render_pass.multi_draw_indexed_indirect(
+                    &chunk_draw_data.draw_args_buffer, 
+                    (last * size_of::<DrawIndexedIndirectArgs>()) as wgpu::BufferAddress, 
+                    (end_index - last) as u32,
+                );
+                last = end_index;
+            }
+        }
+    }
+
+    main_queue.submit([encoder.finish()]);
 }
