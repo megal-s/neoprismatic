@@ -34,8 +34,6 @@ pub struct Render;
 /// System set used to split [`Render`] into multiple stages.
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum RenderSystems {
-    /// Applies commands enqueued during [`Extract`](crate::backend::ecs::extract::Extract).
-    ApplyExtractCommands,
     Prepare,
     Draw,
     Present,

@@ -1,10 +1,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bevy_ecs::{component::Component, entity::Entity, lifecycle::HookContext, resource::Resource, world::DeferredWorld};
+use bevy_ecs::{component::Component, entity::Entity, lifecycle::HookContext, query::Added, resource::Resource, system::{Commands, Res}, world::DeferredWorld};
 use hashbrown::HashMap;
 use neoprismatic_proc_macro::Deref;
 
-use crate::{backend::ecs::{entity::{FromCounterpartRef, RenderWorldReplicated}, render::{MainDevice, MainSurfaceConfiguration}}, core_mods::chunks::level::render::LevelDepthTexture};
+use crate::{backend::ecs::{entity::{RenderWorldCounterpart, RenderWorldReplicated}, render::{MainDevice, MainSurfaceConfiguration}}, core_mods::chunks::level::render::LevelDepthTexture, replicate_components};
 
 pub mod render;
 
@@ -32,7 +32,7 @@ impl LevelEntityLookup {
 /// This should be unique such that only one entity with this level id exists in each world at a time.
 #[derive(Component, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Deref)]
 #[require(RenderWorldReplicated)]
-#[component(immutable)]
+#[component(immutable, on_insert, on_discard)]
 pub struct LevelId(usize);
 
 impl LevelId {
@@ -46,26 +46,8 @@ impl LevelId {
         self.0
     }
 
-    /// Component on_add lifecycle hook run only in the render world. Adds other components related to rendering.
-    pub(crate) fn on_add_render(mut world: DeferredWorld, context: HookContext) {
-        let main_device = world.resource::<MainDevice>();
-        let main_surface_configuration = world.resource::<MainSurfaceConfiguration>();
-
-        let level_depth_texture = LevelDepthTexture::new(
-            main_surface_configuration.width, 
-            main_surface_configuration.height, 
-            main_device,
-        );
-        
-        if let Ok(mut level_entity_commands) = world.commands().get_entity(context.entity) {
-            level_entity_commands.insert((
-                level_depth_texture,
-            ));
-        }
-    }
-
     /// Component on_insert lifecycle hook. Adds this to [`LevelEntityLookup`] and panics if it already exists.
-    pub(crate) fn on_insert_common(mut world: DeferredWorld, context: HookContext) {
+    fn on_insert(mut world: DeferredWorld, context: HookContext) {
         if let Ok(entity_ref) = world.get_entity(context.entity)
         && let Some(level_id) = entity_ref.get::<Self>().map(|id| id.0)
         && let Some(_) = world.resource_mut::<LevelEntityLookup>().0.insert(level_id, context.entity) {
@@ -73,24 +55,12 @@ impl LevelId {
         }
     }
 
-    /// Component on_remove lifecycle hook. Removes this from [`LevelEntityLookup`].
-    pub(crate) fn on_remove_common(mut world: DeferredWorld, context: HookContext) {
+    /// Component on_discard lifecycle hook. Removes this from [`LevelEntityLookup`].
+    fn on_discard(mut world: DeferredWorld, context: HookContext) {
         if let Ok(entity_ref) = world.get_entity(context.entity)
         && let Some(level_id) = entity_ref.get::<Self>().map(|id| id.0) {
             world.resource_mut::<LevelEntityLookup>().0.remove(&level_id);
         }
-    }
-
-    /// Component on_remove lifecycle hook run only in the render world. Removes other components related to rendering.
-    pub(crate) fn on_remove_render(mut world: DeferredWorld, context: HookContext) {
-        if let Ok(mut level_entity_commands) = world.commands().get_entity(context.entity) {
-            level_entity_commands.remove::<(
-                LevelDepthTexture,
-            )>();
-        }
-
-        // Call original on_remove hook.
-        Self::on_remove_common(world, context);
     }
 }
 
@@ -104,12 +74,28 @@ impl Default for LevelId {
     }
 }
 
-impl FromCounterpartRef for LevelId {
-    type Src = Self;
-
-    fn from_counterpart(source: &Self::Src, _main_world_entity: crate::backend::ecs::entity::MainWorldEntity, _render_world_entity: crate::backend::ecs::entity::RenderWorldEntity) -> Self {
-        *source
-    }
+replicate_components! {
+    /// Replicates [`LevelId`]'s components to the render world and initializes level rendering components. 
+    pub fn replicate_level_ids(
+        main_world_query: Query<data: &LevelId, filter: Added<LevelId>>,
+        main_world_removed_components: RemovedComponents<LevelId>,
+        extra_render_world_params: (Res<MainDevice>, Res<MainSurfaceConfiguration>),
+        insert: |render_world_commands: &mut Commands, _, render_world_counterpart: RenderWorldCounterpart, main_world_level_id: &LevelId, (main_device, main_surface_configuration): &mut (Res<MainDevice>, Res<MainSurfaceConfiguration>)| {
+            if let Ok(mut render_world_entity_commands) = render_world_commands.get_entity(*render_world_counterpart.get()) {
+                render_world_entity_commands
+                    .insert(*main_world_level_id)
+                    // TODO: this create the depth texture even if we dont need it, we should probably figure out a way to do this better.
+                    .insert_if_new(LevelDepthTexture::new(main_surface_configuration.width, main_surface_configuration.height, main_device));
+            }
+        },
+        remove: |render_world_commands: &mut Commands, _, render_world_counterpart: RenderWorldCounterpart, _| {
+            if let Ok(mut render_world_entity_commands) = render_world_commands.get_entity(*render_world_counterpart.get()) {
+                render_world_entity_commands
+                    .remove::<LevelId>()
+                    .remove::<LevelDepthTexture>();
+            }
+        },
+    )
 }
 
 /// Id of the level this entity belongs to.
@@ -118,10 +104,13 @@ impl FromCounterpartRef for LevelId {
 #[derive(Component, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Deref)]
 pub struct LevelOwned(pub usize);
 
-impl FromCounterpartRef for LevelOwned {
-    type Src = Self;
-
-    fn from_counterpart(source: &Self::Src, _main_world_entity: crate::backend::ecs::entity::MainWorldEntity, _render_world_entity: crate::backend::ecs::entity::RenderWorldEntity) -> Self {
-        *source
+impl From<LevelId> for LevelOwned {
+    fn from(value: LevelId) -> Self {
+        Self(value.0)
     }
+}
+
+replicate_components! {
+    /// Replicates [`LevelOwned`] components to the render world.
+    (clone_on_changed) pub fn replicate_level_owned(component: LevelOwned)
 }

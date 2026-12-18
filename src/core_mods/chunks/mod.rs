@@ -1,11 +1,12 @@
 use std::{mem, num::NonZeroU8};
 
 use bevy_app::App as BevyApp;
-use bevy_ecs::schedule::{IntoScheduleConfigs, SystemCondition};
+use bevy_ecs::{schedule::{IntoScheduleConfigs, SystemCondition, common_conditions::{not, resource_added, resource_exists}}, world::World};
+use bevy_tasks::AsyncComputeTaskPool;
 use glam::UVec3;
 use neoprismatic_proc_macro::{Deref, DerefMut};
 
-use crate::{backend::{ecs::{entity::{SyncEntityCounterpartsSystem, create_component_counterparts}, extract::Extract, render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::HardcodedModEntry}}, bitvec::{BitVec, RunLengthBitVec}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::CORE_CAMERA_DETAILS, chunks::{block::{BlockEntry, render::{BlockQuadBindGroup, BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_block_models, read_mod_block_textures}}, level::{LevelEntityLookup, LevelId, LevelOwned, render::recreate_level_depth_textures}, position::{ChunkBlockIndex, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines, draw_chunk_meshes}}}, num_traits::One};
+use crate::{backend::{ecs::{entity::SyncEntityCounterpartsSystem, extract::Extract, render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, ecs::ModLoadingCompleted, entry::HardcodedModEntry}, transform::ComputeAffineTransformOnChange}, bitvec::{BitVec, RunLengthBitVec}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::{CORE_CAMERA_DETAILS, Camera, MainCamera, UpdateAspectRatioOnSurfaceChange}, chunks::{block::{BlockEntry, render::{BlockQuadBindGroup, BlockRenderData, BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_block_models, read_mod_block_textures}}, level::{LevelEntityLookup, LevelId, LevelOwned, render::recreate_level_depth_textures, replicate_level_ids, replicate_level_owned}, position::{ChunkBlockIndex, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines, build::{ChunkMesh, ChunkMeshBuilder, replicate_chunk_meshing_components}, debug::{ChunkGridDisplay, ChunkGridDisplayEnabled, draw_chunk_grid_display, update_chunk_grid_display_positions}, draw_chunk_meshes, extract_finished_chunk_meshes, update_chunk_bind_groups}}, debug::{CORE_DEBUG_DETAILS, DebugMovementController, DebugRotationController}}, num_traits::One};
 
 pub mod block;
 pub mod level;
@@ -48,15 +49,6 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
     // Reset next level id.
     level::NEXT_LEVEL_ID.store(0, std::sync::atomic::Ordering::SeqCst);
     
-    // Explicitly specify LevelId component hooks so we can have differing hooks in both the main and render world. 
-    bevy_app.world_mut().register_component_hooks::<LevelId>()
-        .on_insert(LevelId::on_insert_common)
-        .on_remove(LevelId::on_remove_common);
-    bevy_app.sub_app_mut(RenderAppLabel).world_mut().register_component_hooks::<LevelId>()
-        .on_add(LevelId::on_add_render)
-        .on_insert(LevelId::on_insert_common)
-        .on_remove(LevelId::on_remove_render);
-    
     bevy_app
         .init_resource::<SharedBlockQuadStore>()
         .init_resource::<SharedBlockModelLookup>()
@@ -76,19 +68,136 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
             .add_systems(ReloadAssets, (
                 read_mod_block_textures.in_set(ReloadBlockAssets::ReadTextures),
                 read_block_models.in_set(ReloadBlockAssets::ReadModels).after(ReloadBlockAssets::ReadTextures),
-                ChunkRenderPipelines::init
+                ChunkRenderPipelines::reinit
                     .after(ReloadBlockAssets::ReadTextures)
                     .run_if(BlockTextureBindGroup::layout_changed.or_else(MainSurfaceConfiguration::format_changed)),
+                ChunkGridDisplay::reinit
+                    .run_if(resource_exists::<ChunkGridDisplay>.and_then(MainSurfaceConfiguration::format_changed)),
             ))
             .add_systems(Render, (
-                // TODO: put both of these into their own system sets
-                recreate_level_depth_textures.run_if(MainSurfaceConfiguration::dimensions_changed).in_set(RenderSystems::Prepare),
-                draw_chunk_meshes.in_set(RenderSystems::Draw),
+                // TODO: put these into their own system sets
+                (
+                    recreate_level_depth_textures.run_if(MainSurfaceConfiguration::dimensions_changed),
+                    update_chunk_bind_groups,
+                    (
+                        ChunkGridDisplay::init
+                            .run_if(resource_exists::<ChunkGridDisplayEnabled>.and_then(not(resource_exists::<ChunkGridDisplay>))),
+                        update_chunk_grid_display_positions
+                            .run_if(resource_exists::<ChunkGridDisplayEnabled>.and_then(resource_exists::<ChunkGridDisplay>)),
+                    ).chain(),
+                ).in_set(RenderSystems::Prepare),
+                
+                (
+                    draw_chunk_meshes,
+                    draw_chunk_grid_display
+                        .run_if(resource_exists::<ChunkGridDisplayEnabled>.and_then(resource_exists::<ChunkGridDisplay>)),
+                ).chain().in_set(RenderSystems::Draw),
             ))
             .add_systems(Extract, (
-                create_component_counterparts::<LevelId, LevelId>.after(SyncEntityCounterpartsSystem),
-                create_component_counterparts::<LevelOwned, LevelOwned>.after(SyncEntityCounterpartsSystem),
+                replicate_level_ids.after(SyncEntityCounterpartsSystem),
+                replicate_level_owned.after(SyncEntityCounterpartsSystem),
+                (
+                    replicate_chunk_meshing_components.after(SyncEntityCounterpartsSystem),
+                    // TODO: this should have a set.
+                    // TODO: this should be after the above, rather than being chained here.
+                    extract_finished_chunk_meshes,
+                ).chain(),
             ));
+
+    // Debug code, will remove later
+    println!("Debug code loaded from crate::core_mods::chunks::on_load");
+    bevy_app.sub_app_mut(RenderAppLabel).init_resource::<ChunkGridDisplayEnabled>();
+    bevy_app.add_systems(ModLoadingCompleted, |world: &mut World| {
+        let level_id = LevelId::new();
+
+        world
+            .spawn((
+                LevelOwned::from(level_id),
+                DebugMovementController::default(),
+                DebugRotationController::default(),
+                MainCamera {
+                    priority: MainCamera::PLAYER_PRIORITY,
+                },
+                Camera {
+                    fov_y_radians: 90_f32.to_radians(),
+                    ..Default::default()
+                },
+                UpdateAspectRatioOnSurfaceChange::new_main_surface(),
+                ComputeAffineTransformOnChange,
+            ));
+
+        let ml = world.resource::<SharedBlockModelLookup>().clone();
+        let ql = world.resource::<SharedBlockQuadStore>().clone();
+        let mut builder = ChunkMeshBuilder::default();
+        builder.0.insert(glam::IVec3::new(0, 2, 0), Some(AsyncComputeTaskPool::get().spawn(async move { ChunkMesh::build(render::build::ChunkMeshingContext { 
+            chunks: std::array::from_fn(|i| if i != 13 { None } else {
+                let mut c = ChunkContents::filled(BlockRenderData { block_model_index: None });
+                c.push_palette_entry(BlockRenderData { block_model_index: Some(0) });
+                // c.set_block(ContainedBlockPosition::try_new(UVec3::new(0, 0, 0)).unwrap(), BlockPaletteIndex(1));
+                
+                // let mut set = |pos: UVec3| {
+                //     println!("Setting {pos} with run 1");
+                //     c.set_block(ContainedBlockPosition::try_new(pos).unwrap(), BlockPaletteIndex(1));
+                //     println!("Current volumes {:?}", (0..c.volume.count()).into_iter().map(|i| c.volume.get_split(i)).collect::<Vec<_>>());
+                // };
+
+                // set(UVec3::new(0, 0, 0));
+                // set(UVec3::new(1, 0, 0));
+                // set(UVec3::new(0, 0, 1));
+                // set(UVec3::new(1, 0, 1));
+                // set(UVec3::new(0, 1, 0));
+                // set(UVec3::new(1, 1, 0));
+                // set(UVec3::new(0, 1, 1));
+                // set(UVec3::new(1, 1, 1));
+
+                c.fill_blocks(ContainedBlockPosition::try_new(UVec3::new(0, 0, 0)).unwrap(), ContainedBlockPosition::try_new(UVec3::new(31, 31, 15)).unwrap(), BlockPaletteIndex(1));
+                Some(c)
+            }), 
+            model_lookup: ml, 
+            quad_lookup: ql, 
+        }) })));
+        let ml = world.resource::<SharedBlockModelLookup>().clone();
+        let ql = world.resource::<SharedBlockQuadStore>().clone();
+        builder.0.insert(glam::IVec3::ZERO, Some(AsyncComputeTaskPool::get().spawn(async move { ChunkMesh::build(render::build::ChunkMeshingContext { 
+            chunks: std::array::from_fn(|i| if i != 13 { None } else { Some(ChunkContents::filled(BlockRenderData { block_model_index: Some(0) })) }), 
+            model_lookup: ml, 
+            quad_lookup: ql, 
+        }) })));
+        let ml = world.resource::<SharedBlockModelLookup>().clone();
+        let ql = world.resource::<SharedBlockQuadStore>().clone();
+        builder.0.insert(glam::IVec3::new(2, 0, 0), Some(AsyncComputeTaskPool::get().spawn(async move { ChunkMesh::build(render::build::ChunkMeshingContext { 
+            chunks: std::array::from_fn(|i| if i != 13 { None } else { Some(ChunkContents::filled(BlockRenderData { block_model_index: Some(0) })) }), 
+            model_lookup: ml, 
+            quad_lookup: ql, 
+        }) })));
+        let ml = world.resource::<SharedBlockModelLookup>().clone();
+        let ql = world.resource::<SharedBlockQuadStore>().clone();
+        builder.0.insert(glam::IVec3::new(0, 0, 2), Some(AsyncComputeTaskPool::get().spawn(async move { ChunkMesh::build(render::build::ChunkMeshingContext { 
+            chunks: std::array::from_fn(|i| if i != 13 { None } else { Some(ChunkContents::filled(BlockRenderData { block_model_index: Some(0) })) }), 
+            model_lookup: ml, 
+            quad_lookup: ql, 
+        }) })));
+        let ml = world.resource::<SharedBlockModelLookup>().clone();
+        let ql = world.resource::<SharedBlockQuadStore>().clone();
+        builder.0.insert(glam::IVec3::new(2, 0, 2), Some(AsyncComputeTaskPool::get().spawn(async move { ChunkMesh::build(render::build::ChunkMeshingContext { 
+            chunks: std::array::from_fn(|i| if i != 13 { None } else { 
+                let mut c = ChunkContents::filled(BlockRenderData { block_model_index: Some(0) });
+                c.push_palette_entry(BlockRenderData { block_model_index: None });
+                c.volume.push_join(LENGTH_CU as u64 / 2, 1);
+                c.volume.set_join(0, (LENGTH_CU - (LENGTH_CU / 2)) as u64, 0);
+                c.volume_sums = c.volume.as_sum_lengths_sized(LENGTH_CU_BITS);
+                Some(c)
+            }), 
+            model_lookup: ml, 
+            quad_lookup: ql, 
+        }) })));
+        
+        world
+            .spawn((
+                level_id,
+                builder,
+            ));
+    });
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 use std::ops::{Add, AddAssign, Sub, SubAssign, Mul, MulAssign, Div, DivAssign};
 
-use glam::{IVec3, UVec3};
+use glam::{IVec3, UVec3, Vec3, Vec3A};
 use neoprismatic_proc_macro::{Deref, DerefMut};
 
 use crate::{core_mods::chunks::{LENGTH, LENGTH_CU, LENGTH_SQ}, num_traits::{MinMax, NegOne, One, Zero}};
@@ -114,6 +114,11 @@ macro_rules! pos_math {
 pub struct ChunkPosition(pub IVec3);
 
 impl ChunkPosition {
+    /// Returns the equivalent [`BlockPosition`].
+    pub fn to_block_position(self) -> BlockPosition {
+        BlockPosition::from(self)
+    }
+    
     /// Converts a [`BlockPosition`] vector component to a [`ChunkPosition`] vector component. 
     pub fn from_block_component(x: i32) -> i32 {
         x.div_euclid(LENGTH as i32)
@@ -165,6 +170,11 @@ pos_math!(ChunkPosition, i32);
 pub struct BlockPosition(pub IVec3);
 
 impl BlockPosition {
+    /// Converts this into a [`ChunkPosition`].
+    pub fn to_chunk_position(self) -> ChunkPosition {
+        ChunkPosition::from(self)
+    }
+    
     /// Converts a [`ChunkPosition`] vector component to a [`BlockPosition`] vector component. 
     pub fn from_chunk_component(x: i32) -> i32 {
         x * LENGTH as i32
@@ -197,6 +207,30 @@ impl From<IVec3> for BlockPosition {
 impl From<BlockPosition> for IVec3 {
     fn from(value: BlockPosition) -> Self {
         value.0
+    }
+}
+
+impl From<Vec3> for BlockPosition {
+    fn from(value: Vec3) -> Self {
+        Self(value.floor().as_ivec3())
+    }
+}
+
+impl From<BlockPosition> for Vec3 {
+    fn from(value: BlockPosition) -> Self {
+        value.as_vec3()
+    }
+}
+
+impl From<Vec3A> for BlockPosition {
+    fn from(value: Vec3A) -> Self {
+        Self(value.floor().as_ivec3())
+    }
+}
+
+impl From<BlockPosition> for Vec3A {
+    fn from(value: BlockPosition) -> Self {
+        value.as_vec3a()
     }
 }
 
@@ -339,7 +373,7 @@ impl ChunkBlockIndex {
     pub const MAX_INDEX: u64 = LENGTH_CU as u64;
 
     /// Number of bits needed for each vector component of the index.
-    pub const COMPONENT_BITS: u64 = (u64::BITS - (Self::MAX_INDEX - 1).leading_zeros()) as u64;
+    pub const COMPONENT_BITS: u64 = (LENGTH - 1).bit_width() as u64;
     /// Bitmask the same size as [`COMPONENT_BITS`](Self::COMPONENT_BITS).
     pub const COMPONENT_MASK: u64 = (1 << Self::COMPONENT_BITS) - 1;
 

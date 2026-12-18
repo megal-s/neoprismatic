@@ -3,7 +3,7 @@
 use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 use bevy_app::{App as BevyApp, FixedPostUpdate, PluginsState, PostUpdate, SubApp as BevySubApp, TaskPoolOptions, TaskPoolPlugin, TaskPoolThreadAssignmentPolicy};
-use bevy_ecs::{change_detection::DetectChanges, schedule::{IntoScheduleConfigs, Schedule, ScheduleBuildSettings, ScheduleLabel, Schedules, SystemCondition, common_conditions::{not, resource_exists}}, system::Res, world::{Mut, World as BevyWorld}};
+use bevy_ecs::{change_detection::DetectChanges, schedule::{IntoScheduleConfigs, Schedule, ScheduleLabel, SystemCondition, common_conditions::{not, resource_exists}}, system::Res};
 use bevy_tasks::{IoTaskPool, Task};
 use bevy_time::TimePlugin;
 use glam::DVec2;
@@ -11,7 +11,7 @@ use hashbrown::HashMap;
 use parking_lot::Mutex;
 use winit::{application::ApplicationHandler, event::{KeyEvent, MouseButton, WindowEvent}, event_loop::ActiveEventLoop, keyboard::{KeyCode, PhysicalKey}, window::{Fullscreen, Window, WindowAttributes, WindowId}};
 
-use crate::backend::{ecs::{entity::{DespawnedCounterparts, SyncEntityCounterpartsSystem, sync_entity_counterparts}, extract::{Extract, Extracted, ExtractionWorld, run_schedule_in_render_world_with_extract}, input::{ButtonInput, CursorInput, InputTickSystems}, render::{ForceMainSurfaceReconfigure, InitializeAssets, LastMainSurfaceConfiguration, MainAdapter, MainDevice, MainQueue, MainSurface, MainSurfaceConfiguration, MainSurfaceConfigurationMutex, MainSurfaceLost, MainSurfaceTexture, MainSurfaceTextureManager, MainWindow, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, modloader::{ModLoadError, ModLoader, ecs::ModLoadingCompleted, entry::ModLookupKey}, prismatic::ModLoaderTaskState::{EnabledReadMissing, EnabledReadPartiallyFailed, UnloadingModsFailed}, settings::{Settings, SettingsAccess, SettingsExtractSystem, extract_settings}, transform::{TransformSystems, apply_translation_attachments, compute_transform_affines}};
+use crate::backend::{ecs::{entity::{DespawnedCounterparts, SyncEntityCounterpartsSystem, sync_entity_counterparts}, extract::{Extract, Extracted, ExtractionWorld, run_schedule_in_render_world_with_extract}, input::{ButtonInput, CursorInput, InputTickSystems}, render::{ForceMainSurfaceReconfigure, InitializeAssets, LastMainSurfaceConfiguration, MainAdapter, MainDevice, MainQueue, MainSurface, MainSurfaceConfiguration, MainSurfaceConfigurationMutex, MainSurfaceLost, MainSurfaceTexture, MainSurfaceTextureManager, MainWindow, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, modloader::{ModLoadError, ModLoader, ecs::ModLoadingCompleted, entry::ModLookupKey}, prismatic::ModLoaderTaskState::{EnabledReadMissing, EnabledReadPartiallyFailed, UnloadingModsFailed}, settings::{Settings, SettingsAccess, SettingsExtractSystem, extract_settings}, transform::{TransformSystems, apply_translation_attachments, compute_transform_affines, replicate_affine_transforms, replicate_transforms}};
 
 /// The actual game itself.
 pub struct Prismatic {
@@ -103,7 +103,8 @@ impl GpuState {
         wgpu::Features::INDIRECT_FIRST_INSTANCE
         .union(wgpu::Features::TEXTURE_BINDING_ARRAY)
         .union(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY)
-        .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
+        .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING)
+        .union(wgpu::Features::POLYGON_MODE_LINE);
 
     pub fn new(window: Arc<Window>, required_features: wgpu::Features) -> anyhow::Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -256,6 +257,15 @@ impl InputTrackerButtonState {
     /// True if this button was released since last frame.
     pub fn was_released(self) -> bool {
         matches!(self, Self::Released | Self::PressedAndReleased)
+    }
+
+    /// Returns `1` if only this is pressed, `-1` if only `negative` is pressed, and `0` otherwise.
+    pub fn axis(self, negative: Self) -> i32 {
+        match (self.is_pressed(), negative.is_pressed()) {
+            (true, false) => 1,
+            (false, true) => -1,
+            _ => 0,
+        }
     }
 
     /// Advances this state to what it should be on the next frame.
@@ -638,16 +648,8 @@ fn initialize_bevy_app() -> BevyApp {
             ButtonInput::<KeyCode>::advance_next_tick,
             ButtonInput::<MouseButton>::advance_next_tick,
         ).in_set(InputTickSystems::AdvanceButtonInput));
-    // TODO: init other backend related resources here.
 
     let mut render_app = BevySubApp::new();
-    let mut extract_schedule = Schedule::new(Extract);
-    extract_schedule
-        .set_apply_final_deferred(false)
-        .set_build_settings(ScheduleBuildSettings {
-            auto_insert_apply_deferred: false,
-            ..Default::default()
-        });
     render_app.update_schedule = Some(Render.intern());
 
     render_app.set_extract(move |main_world, render_world| {
@@ -655,15 +657,14 @@ fn initialize_bevy_app() -> BevyApp {
     });
 
     render_app
-        .add_schedule(extract_schedule)
         .add_schedule(Schedule::new(ModLoadingCompleted))
         .add_schedule(Schedule::new(InitializeAssets))
         .add_schedule(Schedule::new(ReloadAssets))
+        .add_schedule(Schedule::new(Extract))
         .add_schedule(Schedule::new(Render))
         .configure_sets(
             Render, 
             (
-                RenderSystems::ApplyExtractCommands,
                 RenderSystems::Prepare,
                 RenderSystems::Draw,
                 RenderSystems::Present,
@@ -675,15 +676,12 @@ fn initialize_bevy_app() -> BevyApp {
         .add_systems(Extract, (
             sync_entity_counterparts.in_set(SyncEntityCounterpartsSystem),
             extract_settings.run_if(|res: Extracted<Res<Settings>>| res.is_changed()).in_set(SettingsExtractSystem),
+            // TODO: put these in a set
+            (
+                replicate_transforms,
+                replicate_affine_transforms,
+            ).after(SyncEntityCounterpartsSystem)
         ))
-        .add_systems(Render, (|world: &mut BevyWorld| {
-            world.resource_scope(|world, mut schedules: Mut<Schedules>| {
-                schedules
-                    .get_mut(Extract)
-                    .unwrap()
-                    .apply_deferred(world);
-            });
-        }).in_set(RenderSystems::ApplyExtractCommands))
         .add_systems(Render, MainSurfaceTextureManager::create
             .run_if(
                 (|tm: Res<MainSurfaceTextureManager>| matches!(*tm, MainSurfaceTextureManager::CreateOnly | MainSurfaceTextureManager::CreateAndPresent))

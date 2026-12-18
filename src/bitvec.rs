@@ -243,6 +243,7 @@ impl RunLengthBitVec {
         self.set_join_logical(sums, index, run, value);
     }
 
+    // TODO: seemingly doesnt combine with entry to left atm
     /// Joins and sets entries starting at the given **logical** index with the given entry.
     pub fn set_join_logical(&mut self, sums: &mut BitVec, index: u64, run: u64, value: u64) {
         let regular_index = BitVec::binary_search_sums(sums, index).insertion_index();

@@ -47,9 +47,9 @@ impl CursorInput {
         window_size: Option<PhysicalSize<u32>>,
         window_scale_factor: Option<f64>,
     ) {
-        self.hovered = hovered;
         self.physical_position = position;
-        self.physical_delta = position - last_position;
+        self.physical_delta = if self.hovered { position - last_position } else { DVec2::ZERO };
+        self.hovered = hovered;
 
         self.inverse_window_scale_factor = 1. / window_scale_factor.unwrap_or(1.);
         self.inverse_window_dimensions = window_size.map_or(DVec2::ZERO, |window_size| {

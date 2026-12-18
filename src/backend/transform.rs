@@ -4,6 +4,8 @@ use bevy_ecs::{change_detection::DetectChanges, component::Component, entity::En
 use glam::{Affine3A, Quat, Vec3};
 use neoprismatic_proc_macro::{Deref, DerefMut};
 
+use crate::replicate_components;
+
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TransformSystems {
     /// Applies [`TranslationAttachment`]s to [`Transform`]s.
@@ -46,6 +48,63 @@ impl Transform {
     /// Returns this with the given rotation.
     pub fn with_rotation(self, rotation: Quat) -> Self {
         Self { rotation, ..self }
+    }
+
+    /// Returns a unit vector pointing along the local X axis.
+    pub fn local_x(&self) -> Vec3 {
+        self.rotation * Vec3::X
+    }
+
+    /// Returns a unit vector pointing along the local Y axis.
+    pub fn local_y(&self) -> Vec3 {
+        self.rotation * Vec3::Y
+    }
+
+    /// Returns a unit vector pointing along the local Z axis.
+    pub fn local_z(&self) -> Vec3 {
+        self.rotation * Vec3::Z
+    }
+
+    /// Returns a unit vector pointing left relative to this transform.
+    /// 
+    /// Equivalent to [`-local_x`](Self::local_x).
+    pub fn left(&self) -> Vec3 {
+        -self.local_x()
+    }
+
+    /// Returns a unit vector pointing right relative to this transform.
+    /// 
+    /// Equivalent to [`local_x`](Self::local_x).
+    pub fn right(&self) -> Vec3 {
+        self.local_x()
+    }
+
+    /// Returns a unit vector pointing up relative to this transform.
+    /// 
+    /// Equivalent to [`local_y`](Self::local_y).
+    pub fn up(&self) -> Vec3 {
+        self.local_y()
+    }
+
+    /// Returns a unit vector pointing down relative to this transform.
+    /// 
+    /// Equivalent to [`-local_y`](Self::local_y).
+    pub fn down(&self) -> Vec3 {
+        -self.local_y()
+    }
+
+    /// Returns a unit vector pointing forward relative to this transform.
+    /// 
+    /// Equivalent to [`-local_z`](Self::local_z).
+    pub fn forward(&self) -> Vec3 {
+        -self.local_z()
+    }
+
+    /// Returns a unit vector pointing back relative to this transform.
+    /// 
+    /// Equivalent to [`local_z`](Self::local_z).
+    pub fn back(&self) -> Vec3 {
+        self.local_z()
     }
 
     /// Converts this into an affine transform.
@@ -158,4 +217,14 @@ pub fn apply_translation_attachments(
 #[expect(clippy::type_complexity)]
 pub fn compute_transform_affines(mut transforms: Populated<(&Transform, &mut AffineTransform), (With<ComputeAffineTransformOnChange>, Changed<Transform>)>) {
     transforms.par_iter_mut().for_each(|(transform, mut affine_transform)| *affine_transform = transform.into_affine());
+}
+
+replicate_components! {
+    /// Replicates [`Transform`] components to the render world.
+    (clone_on_changed) pub fn replicate_transforms(component: Transform)
+}
+
+replicate_components! {
+    /// Replicates [`AffineTransform`] components to the render world.
+    (clone_on_changed) pub fn replicate_affine_transforms(component: AffineTransform)
 }

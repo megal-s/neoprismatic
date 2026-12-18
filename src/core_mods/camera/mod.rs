@@ -6,7 +6,7 @@ use glam::{Mat4, camera::rh};
 use hashbrown::HashMap;
 use wgpu::util::DeviceExt;
 
-use crate::{backend::{ecs::{entity::{FromCounterpartRef, MainWorldEntity, RenderWorldReplicated, SyncEntityCounterpartsSystem, create_component_counterparts}, extract::{Extract, Extracted, ExtractedMut}, render::{LastMainSurfaceConfiguration, MainDevice, MainQueue, MainSurfaceConfiguration, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::HardcodedModEntry}, transform::AffineTransform }, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CAMERA, SOURCE}};
+use crate::{backend::{ecs::{entity::{MainWorldEntity, RenderWorldReplicated, SyncEntityCounterpartsSystem}, extract::{Extract, ExtractedMut}, render::{LastMainSurfaceConfiguration, MainDevice, MainQueue, MainSurfaceConfiguration, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::HardcodedModEntry}, transform::AffineTransform }, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CAMERA, SOURCE}, replicate_components};
 
 pub const CORE_CAMERA_DETAILS: HardcodedModEntry = HardcodedModEntry {
     mod_id: IdStr::try_new_const(MOD_ID_CAMERA).unwrap(),
@@ -30,7 +30,7 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
             .init_resource::<CameraBindGroup>()
             .add_systems(Extract, (
                 extract_camera_view_projections.in_set(CameraExtractSystem),
-                create_component_counterparts::<MainCamera, MainCamera>.after(SyncEntityCounterpartsSystem),
+                replicate_main_cameras.after(SyncEntityCounterpartsSystem),
             ))
             .configure_sets(Render, CameraSystems::UpdateAspectRatios.in_set(RenderSystems::Prepare))
             .add_systems(Render, update_camera_bind_group.run_if(resource_changed::<CameraBindGroup>).in_set(CameraSystems::UpdateAspectRatios));
@@ -51,12 +51,13 @@ pub struct CameraExtractSystem;
 /// Marker component that indicates an entity should have it's [`Camera`]'s aspect ratio updated when its target surface changes.
 /// 
 /// You will need to add [`UpdateAspectRatioOnSurfaceChange::update_changed_aspect_ratios`] or [`UpdateAspectRatioOnSurfaceChange::update_changed_aspect_ratios_without_last`] if `New`/`Old` are not their default values.
-#[derive(Component, Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Component, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[require(Camera)]
-pub struct UpdateAspectRatioOnSurfaceChange<Old = LastMainSurfaceConfiguration, New = MainSurfaceConfiguration>(PhantomData<Old>, PhantomData<New>)
+pub struct UpdateAspectRatioOnSurfaceChange<Old, New>(PhantomData<Old>, PhantomData<New>)
 where 
     New: Resource + Deref<Target = wgpu::SurfaceConfiguration>;
 
+// TODO: this also needs to run on initial insert.
 impl<Old, New> UpdateAspectRatioOnSurfaceChange<Old, New>
 where 
     Old: Resource + Deref<Target = wgpu::SurfaceConfiguration>,
@@ -82,6 +83,20 @@ where
     fn update_changed_aspect_ratios_internal(new: Res<New>, cameras: Query<&mut Camera, With<Self>>) {
         let aspect_ratio = new.width as f32 / new.height as f32;
         cameras.into_iter().for_each(|mut camera| camera.aspect_ratio = aspect_ratio);
+    }
+}
+
+impl UpdateAspectRatioOnSurfaceChange<LastMainSurfaceConfiguration, MainSurfaceConfiguration> {
+    pub fn new_main_surface() -> Self {
+        Self::default()
+    }
+}
+
+impl<Old, New> Default for UpdateAspectRatioOnSurfaceChange<Old, New> 
+where 
+    New: Resource + Deref<Target = wgpu::SurfaceConfiguration> {
+    fn default() -> Self {
+        Self(Default::default(), Default::default())
     }
 }
 
@@ -115,15 +130,15 @@ impl Default for MainCamera {
     }
 }
 
-impl FromCounterpartRef for MainCamera {
-    type Src = Self;
-
-    fn from_counterpart(source: &Self::Src, _main_world_entity: MainWorldEntity, _render_world_entity: crate::backend::ecs::entity::RenderWorldEntity) -> Self {
-        *source
-    }
+replicate_components! {
+    /// Replicates [`MainCamera`] components to the render world.
+    (clone_on_changed) pub fn replicate_main_cameras(component: MainCamera)
 }
 
 /// 3D perspective camera component.
+/// 
+/// [`Camera`]s use [`AffineTransform`] for their position, if you're using [`Transform`](crate::backend::transform::Transform) for your camera's position, 
+/// consider using [`ComputeAffineTransformOnChange`](crate::backend::transform::ComputeAffineTransformOnChange) which will update the affine transform to match [`Transform`](crate::backend::transform::Transform) every time it changes.
 #[derive(Component, Clone, Debug)]
 #[require(AffineTransform)]
 pub struct Camera {
@@ -230,8 +245,13 @@ impl FromWorld for CameraBindGroup {
 #[expect(clippy::type_complexity)]
 pub fn extract_camera_view_projections(
     mut camera_bind_group: ResMut<CameraBindGroup>,
-    main_world_cameras: Extracted<Query<(Entity, &Camera, &AffineTransform), Or<(Changed<Camera>, Changed<AffineTransform>)>>>,
-    mut removed_main_world_cameras: ExtractedMut<RemovedComponents<Camera>>,
+    ExtractedMut((
+        main_world_cameras,
+        mut removed_main_world_cameras,
+    )): ExtractedMut<(
+        Query<(Entity, &Camera, &AffineTransform), Or<(Changed<Camera>, Changed<AffineTransform>)>>,
+        RemovedComponents<Camera>,
+    )>,
 ) {
     removed_main_world_cameras.read().for_each(|main_world_entity| { camera_bind_group.lookup.remove(&MainWorldEntity(main_world_entity)); });
     main_world_cameras.into_iter().for_each(|(main_world_entity, camera, transform)| {

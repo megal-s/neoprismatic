@@ -1,7 +1,38 @@
+use bevy_ecs::{component::Component, query::{Added, With}, system::{Commands, Res}};
+use bevy_tasks::Task;
 use bitflags::bitflags_match;
-use glam::{U8Vec2, U8Vec3, USizeVec3};
+use glam::{IVec3, U8Vec2, U8Vec3, USizeVec3, UVec3};
+use hashbrown::HashMap;
 
-use crate::{axis::{IAxis, IAxisFlags, UAxis, UAxisFlags}, core_mods::chunks::{ChunkContents, LENGTH, LENGTH_SQ, PADDED_LENGTH, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockModelLookup, BlockModelPartTextureDetails, BlockRenderData, SharedBlockModelLookup, SharedBlockQuadStore}, position::{ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}, render::GpuChunkQuad}};
+use crate::{axis::{IAxis, IAxisFlags, UAxis, UAxisFlags}, backend::ecs::{entity::{RenderWorldCounterpart, RenderWorldReplicated}, render::MainDevice}, core_mods::chunks::{ChunkContents, LENGTH, LENGTH_SQ, PADDED_LENGTH, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockModelLookup, BlockModelPartTextureDetails, BlockRenderData, SharedBlockModelLookup, SharedBlockQuadStore}, position::{ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkDrawData, GpuChunkQuad, LastFrameChunkMeshes}}, replicate_components};
+
+#[derive(Component, Default, Debug)]
+#[require(RenderWorldReplicated)]
+pub struct ChunkMeshBuilder(pub HashMap<IVec3, Option<Task<ChunkMesh>>>);
+
+replicate_components! {
+    /// Creates chunk meshing components to the render world when a [`ChunkMeshBuilder`] is added. 
+    pub fn replicate_chunk_meshing_components(
+        main_world_query: Query<data: (), super_filter: With<ChunkMeshBuilder>, filter: Added<ChunkMeshBuilder>>,
+        main_world_removed_components: RemovedComponents<ChunkMeshBuilder>,
+        extra_render_world_params: (Res<ChunkBindGroupLayouts>, Res<MainDevice>),
+        insert: |render_world_commands: &mut Commands, _, render_world_counterpart: RenderWorldCounterpart, _, (chunk_bind_group_layouts, main_device): &mut (Res<ChunkBindGroupLayouts>, Res<MainDevice>)| {
+            if let Ok(mut render_world_entity_commands) = render_world_commands.get_entity(*render_world_counterpart.get()) {
+                render_world_entity_commands
+                    .insert_if_new(LastFrameChunkMeshes::default())
+                    // TODO: this allocates a bunch of stuff on the gpu even if we dont actually insert it, see if we can do better.
+                    .insert_if_new(ChunkDrawData::new(chunk_bind_group_layouts, main_device));
+            }
+        },
+        remove: |render_world_commands: &mut Commands, _, render_world_counterpart: RenderWorldCounterpart, _| {
+            if let Ok(mut render_world_entity_commands) = render_world_commands.get_entity(*render_world_counterpart.get()) {
+                render_world_entity_commands
+                    .remove::<LastFrameChunkMeshes>()
+                    .remove::<ChunkDrawData>();
+            }
+        },
+    )
+}
 
 pub struct ChunkMeshingContext {
     pub chunks: [Option<ChunkContents<BlockRenderData>>; 3*3*3],
@@ -78,18 +109,17 @@ impl ChunkMesh {
         let mut layer_end_indices = [0; _];
         let mut last = 0;
         for (i, end_index) in layer_end_indices.iter_mut().enumerate() {
-            last = quads[last..].partition_point(|(layer, _)| *layer < BlockModelLayer::try_from(i + 1).unwrap());
+            last += quads[last..].partition_point(|(layer, _)| *layer < BlockModelLayer::try_from(i + 1).unwrap());
             *end_index = last;
         }
 
         let mut layers = BlockModelLayerFlags::empty();
-        if layer_end_indices[0] != 0 {
-            layers |= BlockModelLayer::try_from(0).unwrap().into();
-        }
-        for i in 1..6 {
-            if layer_end_indices[i - 1] >= layer_end_indices[i] {
+        let mut last = 0;
+        for (i, layer_end_index) in layer_end_indices.iter().enumerate() {
+            if *layer_end_index <= last {
                 continue;
             }
+            last = *layer_end_index;
             layers |= BlockModelLayer::try_from(i).unwrap().into();
         }
 
@@ -112,8 +142,6 @@ impl ChunkMesh {
     ) {
         // Offset needed to target this specific face's mask.
         let face_offset = face_index * LENGTH_SQ;
-        // Index of this face used for greedy meshing.
-        let greedy_mesh_face = (face_index % 7) as u8;
         for z in 0..LENGTH {
             let mask_curr_z = face_offset + z * LENGTH;
             let mask_next_z = face_offset + (z + 1) * LENGTH;
@@ -134,18 +162,18 @@ impl ChunkMesh {
                     mask_curr_column &= !(1 << y);
 
                     // Seperate index here so we can spit it out in an error if needed.
-                    let block_index = x + y as usize * LENGTH_SQ + z * LENGTH;
+                    let block_index = ChunkBlockIndex::from(UVec3::new(x as u32, y, z as u32));
                     // Get model index 
-                    let model_index = match contents.get_palette_entry(contents.get_block_at(unsafe { ChunkBlockIndex::new(block_index as u64) })) {
+                    let model_index = match contents.get_palette_entry(contents.get_block_at(block_index)) {
                         Some(BlockRenderData { block_model_index: Some(index), .. }) => *index,
                         // Guard against incorrect face masks.
                         Some(BlockRenderData { block_model_index: None, .. }) => {
-                            eprintln!("Missing model index for meshed face ({face_index}) at chunk contents index {block_index}, skipping");
+                            eprintln!("Missing model index for meshed face ({face_index}) at chunk contents index {block_index:?}, skipping");
                             continue;
                         },
                         // Guard against incorrect palette.
                         None => {
-                            eprintln!("Missing meshing data for meshed face ({face_index}) at chunk contents index {block_index}, skipping");
+                            eprintln!("Missing meshing data for meshed face ({face_index}) at chunk contents index {block_index:?}, skipping");
                             continue;
                         },
                     };
@@ -158,14 +186,14 @@ impl ChunkMesh {
 
                     if *vertical_ref == 0
                     && mask_next_z_column >> y & 1 == 1
-                    && Some(model_index) == contents.get_palette_entry(contents.get_block_at(unsafe { ChunkBlockIndex::new((x + y as usize * LENGTH_SQ + (z + 1) * LENGTH) as u64) })).and_then(|b| b.block_model_index) {
+                    && Some(model_index) == contents.get_palette_entry(contents.get_block_at(ChunkBlockIndex::from(UVec3::new(x as u32, y, (z + 1) as u32)))).and_then(|b| b.block_model_index) {
                         *horizontal_curr_ref += 1;
                         continue;
                     }
 
                     if mask_next_x_column >> y & 1 == 1
                     && *horizontal_curr_ref == horizontal_next
-                    && Some(model_index) == contents.get_palette_entry(contents.get_block_at(unsafe { ChunkBlockIndex::new((x + 1 + y as usize * LENGTH_SQ + z * LENGTH) as u64) })).and_then(|b| b.block_model_index) {
+                    && Some(model_index) == contents.get_palette_entry(contents.get_block_at(ChunkBlockIndex::from(UVec3::new((x + 1) as u32, y, z as u32)))).and_then(|b| b.block_model_index) {
                         *horizontal_curr_ref = 0;
                         *vertical_ref += 1;
                         continue;
@@ -187,14 +215,14 @@ impl ChunkMesh {
                     let model = match context.model_lookup.entries.get(model_index as usize) {
                         Some(model) => model,
                         None => {
-                            eprintln!("Missing model for meshed face ({face_index}) at chunk contents index {block_index}, falling back to \"missing\" model");
+                            eprintln!("Missing model for meshed face ({face_index}) at chunk contents index {block_index:?}, falling back to \"missing\" model");
                             &BlockModelLookup::get_generic()
                         },
                     };
 
                     let range = model.get_part_indices(face_index);
                     if range.is_empty() {
-                        eprintln!("No faces found for meshed face ({face_index}) at chunk contents index {block_index}");
+                        eprintln!("No faces found for meshed face ({face_index}) at chunk contents index {block_index:?}");
                         continue;
                     }
 
@@ -204,7 +232,7 @@ impl ChunkMesh {
                             part.texture_details,
                             quad_translation,
                             quad_size,
-                            greedy_mesh_face,
+                            face_index as u8,
                             part.layer,
                             quad.greedy_mesh_axes,
                             quads,
@@ -232,8 +260,7 @@ impl ChunkMesh {
                 texture_index: texture_details.index, 
                 texture_subsection: texture_details.subsection,
                 texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
-                translation: GpuChunkQuad::pack_translation(translation), 
-                greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size, face), 
+                translation_dimensions: GpuChunkQuad::pack_translation_dimensions(translation, size, face),
             })),
             UAxisFlags::X => {
                 for z in 0..=size.y {
@@ -242,8 +269,7 @@ impl ChunkMesh {
                         texture_index: texture_details.index, 
                         texture_subsection: texture_details.subsection,
                         texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
-                        translation: GpuChunkQuad::pack_translation(translation.with_z(translation.z + z)), 
-                        greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size.with_y(0), face), 
+                        translation_dimensions: GpuChunkQuad::pack_translation_dimensions(translation.with_z(translation.z + z), size.with_y(0), face), 
                     }));
                 }
             },
@@ -254,8 +280,7 @@ impl ChunkMesh {
                         texture_index: texture_details.index, 
                         texture_subsection: texture_details.subsection,
                         texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
-                        translation: GpuChunkQuad::pack_translation(translation.with_x(translation.x + x)), 
-                        greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size.with_x(0), face), 
+                        translation_dimensions: GpuChunkQuad::pack_translation_dimensions(translation.with_x(translation.x + x), size.with_x(0), face),
                     }));
                 }
             },
@@ -267,8 +292,7 @@ impl ChunkMesh {
                             texture_index: texture_details.index, 
                             texture_subsection: texture_details.subsection,
                             texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
-                            translation: GpuChunkQuad::pack_translation(translation + U8Vec3::new(x, 0, z)), 
-                            greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(U8Vec2::ZERO, face), 
+                            translation_dimensions: GpuChunkQuad::pack_translation_dimensions(translation + U8Vec3::new(x, 0, z), U8Vec2::ZERO, face), 
                         }));
                     }
                 }
@@ -285,19 +309,21 @@ impl ChunkMesh {
         render_masks: &[u32; LENGTH_SQ * 7],
         quads: &mut Vec<(BlockModelLayer, GpuChunkQuad)>,
     ) {
-        fn swap_index<const IS_X: bool>(x: usize, y: usize, z: usize) -> u64 {
+        fn swap_index<const IS_X: bool>(x: usize, y: usize, z: usize) -> ChunkBlockIndex {
             let (x, z) = match IS_X {
                 true => (z, x),
                 false => (x, z),
             };
-            (x + y * LENGTH_SQ + z * LENGTH) as u64
+
+            ChunkBlockIndex::from(UVec3::new(
+                x as u32,
+                y as u32,
+                z as u32,
+            ))
         }
         
         // Offset needed to target this specific face's mask.
         let face_offset = face_index * LENGTH_SQ;
-        // Index of this face used for greedy meshing.
-        let greedy_mesh_face = (face_index % 7) as u8;
-
         for z in 0..LENGTH {
             let mask_z = face_offset + z * LENGTH;
             for x in 0..LENGTH {
@@ -312,24 +338,24 @@ impl ChunkMesh {
                     let curr_y = mask_curr_column.trailing_zeros();
 
                     // Seperate index here so we can spit it out in an error if needed.
-                    let _index = swap_index::<IS_X>(x, curr_y as usize, z);
+                    let block_index = swap_index::<IS_X>(x, curr_y as usize, z);
                     // Get model index 
-                    let model_index = match contents.get_palette_entry(contents.get_block_at(unsafe { ChunkBlockIndex::new(_index) })) {
+                    let model_index = match contents.get_palette_entry(contents.get_block_at(block_index)) {
                         Some(BlockRenderData { block_model_index: Some(index), .. }) => *index,
                         // Guard against incorrect face masks.
                         Some(BlockRenderData { block_model_index: None, .. }) => {
-                            eprintln!("Missing model index for meshed face ({face_index}) at chunk contents index {_index}, skipping");
+                            eprintln!("Missing model index for meshed face ({face_index}) at chunk contents index {block_index:?}, skipping");
                             continue;
                         },
                         // Guard against incorrect palette.
                         None => {
-                            eprintln!("Missing meshing data for meshed face ({face_index}) at chunk contents index {_index}, skipping");
+                            eprintln!("Missing meshing data for meshed face ({face_index}) at chunk contents index {block_index:?}, skipping");
                             continue;
                         },
                     };
 
                     if mask_next_column >> curr_y & 1 == 1
-                    && Some(model_index) == contents.get_palette_entry(contents.get_block_at(unsafe { ChunkBlockIndex::new(swap_index::<IS_X>(x + 1, curr_y as usize, z))} )).and_then(|data| data.block_model_index) {
+                    && Some(model_index) == contents.get_palette_entry(contents.get_block_at(swap_index::<IS_X>(x + 1, curr_y as usize, z))).and_then(|data| data.block_model_index) {
                         horizontal_merged[curr_y as usize] += 1;
                         mask_curr_column &= !(1 << curr_y);
                         continue;
@@ -339,7 +365,7 @@ impl ChunkMesh {
                     for next_y in (curr_y as usize + 1)..LENGTH {
                         if mask_curr_column >> next_y & 1 == 0
                         || horizontal_merged[curr_y as usize] != horizontal_merged[next_y]
-                        || Some(model_index) != contents.get_palette_entry(contents.get_block_at(unsafe { ChunkBlockIndex::new(swap_index::<IS_X>(x, next_y, z)) })).and_then(|data| data.block_model_index) {
+                        || Some(model_index) != contents.get_palette_entry(contents.get_block_at(swap_index::<IS_X>(x, next_y, z))).and_then(|data| data.block_model_index) {
                             break;
                         }
                         horizontal_merged[next_y] = 0;
@@ -352,9 +378,9 @@ impl ChunkMesh {
                     let (quad_translation, quad_size) = match IS_X {
                         true => (
                             U8Vec3::new(
-                                (x as u32 - *horizontal_ref) as u8,
-                                curr_y as u8,
                                 z as u8,
+                                curr_y as u8,
+                                (x as u32 - *horizontal_ref) as u8,
                             ),
                             U8Vec2::new(
                                 vertical_size as u8,
@@ -363,13 +389,13 @@ impl ChunkMesh {
                         ),
                         false => (
                             U8Vec3::new(
-                                z as u8,
-                                curr_y as u8,
                                 (x as u32 - *horizontal_ref) as u8,
+                                curr_y as u8,
+                                z as u8,
                             ),
                             U8Vec2::new(
-                                *horizontal_ref as u8,
                                 vertical_size as u8,
+                                *horizontal_ref as u8,
                             ),
                         ),
                     };
@@ -378,14 +404,14 @@ impl ChunkMesh {
                     let model = match context.model_lookup.entries.get(model_index as usize) {
                         Some(model) => model,
                         None => {
-                            eprintln!("Missing model for meshed face ({face_index}) at chunk contents index {_index}, falling back to \"missing\" model");
+                            eprintln!("Missing model for meshed face ({face_index}) at chunk contents index {block_index:?}, falling back to \"missing\" model");
                             &BlockModelLookup::get_generic()
                         },
                     };
 
                     let range = model.get_part_indices(face_index);
                     if range.is_empty() {
-                        eprintln!("No faces found for meshed face ({face_index}) at chunk contents index {_index}");
+                        eprintln!("No faces found for meshed face ({face_index}) at chunk contents index {block_index:?}");
                         continue;
                     }
 
@@ -396,7 +422,7 @@ impl ChunkMesh {
                                 part.texture_details,
                                 quad_translation,
                                 quad_size,
-                                greedy_mesh_face,
+                                face_index as u8,
                                 part.layer,
                                 quad.greedy_mesh_axes,
                                 quads,
@@ -406,7 +432,7 @@ impl ChunkMesh {
                                 part.texture_details,
                                 quad_translation,
                                 quad_size,
-                                greedy_mesh_face,
+                                face_index as u8,
                                 part.layer,
                                 quad.greedy_mesh_axes,
                                 quads,
@@ -435,8 +461,7 @@ impl ChunkMesh {
                 texture_index: texture_details.index, 
                 texture_subsection: texture_details.subsection,
                 texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
-                translation: GpuChunkQuad::pack_translation(translation), 
-                greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size, face), 
+                translation_dimensions: GpuChunkQuad::pack_translation_dimensions(translation, size, face),
             })),
             UAxisFlags::Y => {
                 for z in 0..size.y {
@@ -445,8 +470,7 @@ impl ChunkMesh {
                         texture_index: texture_details.index, 
                         texture_subsection: texture_details.subsection,
                         texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
-                        translation: GpuChunkQuad::pack_translation(translation.with_z(translation.z + z)), 
-                        greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size.with_y(0), face), 
+                        translation_dimensions: GpuChunkQuad::pack_translation_dimensions(translation.with_z(translation.z + z), size.with_y(0), face),
                     }));
                 }
             },
@@ -457,8 +481,7 @@ impl ChunkMesh {
                         texture_index: texture_details.index, 
                         texture_subsection: texture_details.subsection,
                         texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
-                        translation: GpuChunkQuad::pack_translation(translation.with_y(translation.y + y)), 
-                        greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size.with_x(0), face), 
+                        translation_dimensions: GpuChunkQuad::pack_translation_dimensions(translation.with_y(translation.y + y), size.with_x(0), face), 
                     }));
                 }
             },
@@ -470,8 +493,7 @@ impl ChunkMesh {
                             texture_index: texture_details.index, 
                             texture_subsection: texture_details.subsection,
                             texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
-                            translation: GpuChunkQuad::pack_translation(translation + U8Vec3::new(0, y, z)), 
-                            greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(U8Vec2::ZERO, face), 
+                            translation_dimensions: GpuChunkQuad::pack_translation_dimensions(translation + U8Vec3::new(0, y, z), U8Vec2::ZERO, face),
                         }));
                     }
                 }
@@ -496,8 +518,7 @@ impl ChunkMesh {
                 texture_index: texture_details.index, 
                 texture_subsection: texture_details.subsection,
                 texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
-                translation: GpuChunkQuad::pack_translation(translation), 
-                greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size, face), 
+                translation_dimensions: GpuChunkQuad::pack_translation_dimensions(translation, size, face), 
             })),
             UAxisFlags::X => {
                 for y in 0..=size.y {
@@ -506,8 +527,7 @@ impl ChunkMesh {
                         texture_index: texture_details.index, 
                         texture_subsection: texture_details.subsection,
                         texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
-                        translation: GpuChunkQuad::pack_translation(translation.with_y(translation.y + y)), 
-                        greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size.with_x(0), face), 
+                        translation_dimensions: GpuChunkQuad::pack_translation_dimensions(translation.with_y(translation.y + y), size.with_x(0), face), 
                     }));
                 }
             },
@@ -518,8 +538,7 @@ impl ChunkMesh {
                         texture_index: texture_details.index, 
                         texture_subsection: texture_details.subsection,
                         texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
-                        translation: GpuChunkQuad::pack_translation(translation.with_x(translation.x + x)), 
-                        greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(size.with_y(0), face), 
+                        translation_dimensions: GpuChunkQuad::pack_translation_dimensions(translation.with_x(translation.x + x), size.with_y(0), face), 
                     }));
                 }
             },
@@ -531,8 +550,7 @@ impl ChunkMesh {
                             texture_index: texture_details.index, 
                             texture_subsection: texture_details.subsection,
                             texture_rotation: GpuChunkQuad::pack_texture_rotation(texture_details.rotation, texture_details.flipped_axes),
-                            translation: GpuChunkQuad::pack_translation(translation + U8Vec3::new(x, y, 0)), 
-                            greedy_mesh_data: GpuChunkQuad::pack_greedy_mesh_data(U8Vec2::ZERO, face), 
+                            translation_dimensions: GpuChunkQuad::pack_translation_dimensions(translation + U8Vec3::new(x, y, 0), U8Vec2::ZERO, face), 
                         }));
                     }
                 }
@@ -559,7 +577,7 @@ impl ChunkMesh {
         }
         
         let mut render_masks = [0; _];
-        let cull_masks = ChunkMeshCullMasks::default();
+        let mut cull_masks = ChunkMeshCullMasks::default();
         
         // Create cull masks and unculled render masks. 
         for y in 0..PADDED_LENGTH {
@@ -576,13 +594,13 @@ impl ChunkMesh {
                 ] = cc_indexes(z as i32 - 1, 9, LENGTH as u64);
                 for x in 0..PADDED_LENGTH {
                     let [
-                        (_prev_chunk_x, _prev_contained_x),
-                        (curr_chunk_x, curr_contained_x),
-                        (_next_chunk_x, _next_contained_x),
+                        (_prev_chunk_x, _prev_block_x),
+                        (curr_chunk_x, curr_block_x),
+                        (_next_chunk_x, _next_block_x),
                     ] = cc_indexes(x as i32 - 1, 1, 1);
 
                     // Safe as ContainedBlockPosition::from_block_component_wrapped multiplied by 1/LENGTH/LENGTH_SQ returns x/z/y indexes that when added together are always less than ChunkBlockIndex::MAX_INDEX.
-                    let Some(block_data) = context.get_block_data(curr_chunk_x + curr_chunk_y + curr_chunk_z, unsafe { ChunkBlockIndex::new(curr_contained_x + curr_block_y + curr_block_z) }) else {
+                    let Some(block_data) = context.get_block_data(curr_chunk_x + curr_chunk_y + curr_chunk_z, unsafe { ChunkBlockIndex::new(curr_block_x + curr_block_y + curr_block_z) }) else {
                         continue;
                     };
 
@@ -592,20 +610,20 @@ impl ChunkMesh {
                     && let Some(model_index) = block_data.block_model_index
                     && let Some(model) = context.model_lookup.entries.get(model_index as usize) {
                         // Add flag to indicate what faces we should render for this block.
-                        let xz = (x - 1) - (z - 1) * LENGTH;
-                        let zx = (z - 1) - (x - 1) * LENGTH;
+                        let xz = (x - 1) + (z - 1) * LENGTH;
+                        let zx = (z - 1) + (x - 1) * LENGTH;
                         let mut last = 0;
                         for i in 0..7 {
-                            let end_index = model.face_end_indices[i];
+                            let end_index = if i != 6 { model.face_end_indices[i] } else { model.parts.len() as u16 };
                             if end_index <= last {
                                 continue;
                             }
-                            render_masks[if i == 2 || i == 3 { zx } else { xz }] |= 1 << (y - 1);
+                            render_masks[if i == 2 || i == 3 { zx } else { xz } + i * LENGTH_SQ] |= 1 << (y - 1);
                             last = end_index;
                         }
-                    }
 
-                    // TODO: apply culling to cull masks
+                        cull_masks.cull_many(IAxisFlags::all(), USizeVec3::new(x, y, z));
+                    }
                     // TODO: decide whether culling should be block or model specific
                     // TODO: consider providing some sort of block tags to this render stage
                 }

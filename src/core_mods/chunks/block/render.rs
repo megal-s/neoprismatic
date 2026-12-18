@@ -1,7 +1,8 @@
 use std::{array, fs::{self}, io::ErrorKind, mem::{self, MaybeUninit}, num::NonZeroU32, ops::Range, path::PathBuf, sync::Arc};
 
 use bevy_ecs::{resource::Resource, schedule::SystemSet, system::{Commands, Res, ResMut}, world::{FromWorld, World}};
-use glam::{BVec2, U16Vec4, Vec3};
+use bytemuck::{Pod, Zeroable};
+use glam::{BVec2, U16Vec4, Vec3, Vec4};
 use hashbrown::{HashMap, hash_map::Entry};
 use image::{DynamicImage, ImageResult, imageops::FilterType};
 use neoprismatic_proc_macro::Deref;
@@ -17,14 +18,14 @@ pub enum ReloadBlockAssets {
     ReadModels,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct BlockRenderData {
     /// Index pointing to a block model within [`BlockModelLookup`].
     pub block_model_index: Option<u32>,
 }
 
 /// Shared access to the [`BlockQuadStore`].
-#[derive(Resource, Default, Debug, Deref)]
+#[derive(Resource, Clone, Default, Debug, Deref)]
 pub struct SharedBlockQuadStore(pub Arc<BlockQuadStore>);
 
 #[derive(Clone, Debug, Deref)]
@@ -44,7 +45,7 @@ impl Default for BlockQuadStore {
 }
 
 /// Shared access to the [`BlockModelLookup`].
-#[derive(Resource, Default, Debug, Deref)]
+#[derive(Resource, Clone, Default, Debug, Deref)]
 pub struct SharedBlockModelLookup(pub Arc<BlockModelLookup>);
 
 #[derive(Clone, Debug)]
@@ -343,10 +344,34 @@ impl BlockModelQuad {
     }
 }
 
+/// [`BlockModelQuad`] for use on the gpu.
+#[repr(C, align(16))]
+#[derive(Pod, Zeroable, Clone, Copy, PartialEq, Debug)]
+pub struct GpuBlockModelQuad {
+    /// Vertices of this quad.
+    /// 
+    /// Vec4.w is used here in place of explicit padding.
+    pub vertices: [Vec4; 4],
+    /// Normal of this quad.
+    pub normal: Vec3,
+    pub _padding: [u8; 16 - size_of::<Vec3>()],
+}
+
+impl From<BlockModelQuad> for GpuBlockModelQuad {
+    fn from(value: BlockModelQuad) -> Self {
+        Self {
+            vertices: value.vertices.map(|v| v.extend(0.)),
+            normal: value.normal.0,
+            _padding: Default::default(),
+        }
+    }
+}
+
 #[derive(Resource, Debug)]
 pub struct BlockQuadBindGroup {
     pub layout: wgpu::BindGroupLayout,
-    pub bind_group: Option<wgpu::BindGroup>,
+    pub buffer: wgpu::Buffer,
+    pub bind_group: wgpu::BindGroup,
 }
 
 impl FromWorld for BlockQuadBindGroup {
@@ -367,9 +392,30 @@ impl FromWorld for BlockQuadBindGroup {
             }],
         });
 
+        let buffer = main_device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("BlockQuadBindGroup::buffer"),
+            size: (size_of::<GpuBlockModelQuad>() * BlockModelQuad::FULL_BLOCK_QUADS.len()) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+
+        let bind_group = main_device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("BlockQuadBindGroup::bind_group"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &buffer,
+                    offset: 0,
+                    size: None,
+                }),
+            }],
+        });
+
         Self {
             layout,
-            bind_group: None,
+            buffer,
+            bind_group,
         }
     }
 }
