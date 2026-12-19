@@ -7,7 +7,7 @@ use hashbrown::HashMap;
 use neoprismatic_proc_macro::{Deref, DerefMut};
 use wgpu::{util::DeviceExt, wgt::DrawIndexedIndirectArgs};
 
-use crate::{axis::AxisRotation, backend::ecs::{entity::{MainWorldCounterpart, RenderWorldCounterpart}, extract::ExtractedMut, render::{MainDevice, MainQueue, MainSurfaceConfiguration, MainSurfaceTexture}}, core_mods::{camera::{CameraBindGroup, MainCamera}, chunks::{LENGTH_CU, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockQuadBindGroup, BlockTextureBindGroup}, level::{LevelEntityLookup, LevelOwned, render::LevelDepthTexture}, render::build::{ChunkMesh, ChunkMeshBuilder}}}};
+use crate::{axis::AxisRotation, backend::ecs::{entity::{MainWorldCounterpart, RenderWorldCounterpart}, extract::ExtractedMut, render::{MainDevice, MainQueue, MainSurfaceConfiguration, MainSurfaceTexture}}, core_mods::{camera::{CameraBindGroup, MainCamera}, chunks::{LENGTH_CU, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockQuadBindGroup, BlockTextureBindGroup}, level::{LevelEntityLookup, LevelOwned, render::LevelDepthTexture}, position::ChunkPosition, render::build::{ChunkMesh, ChunkMeshBuilder}}}};
 
 pub mod build;
 pub mod debug;
@@ -305,7 +305,7 @@ pub struct ChunkDrawData {
     pub max_quad_buffer_size: u64,
 
     /// Chunk position to entry lookup table.
-    pub lookup: HashMap<IVec3, ChunkBindGroupLookupResult>,
+    pub lookup: HashMap<ChunkPosition, ChunkBindGroupLookupResult>,
 
     /// Per-chunk & per-quad data entries.
     pub data_entries: Vec<ChunkBindGroupDataBufferEntry>,
@@ -452,7 +452,7 @@ impl ChunkDrawData {
     }
 
     /// Removes entries tied to the given position and updates available gaps so it may be reclaimed later.
-    pub fn remove(&mut self, position: &IVec3) {
+    pub fn remove(&mut self, position: &ChunkPosition) {
         let Some(lookup_result) = self.lookup.remove(position) else {
             return;
         };
@@ -470,7 +470,7 @@ impl ChunkDrawData {
     }
 
     /// Adds new entries for the given position.
-    pub fn add(&mut self, position: IVec3, quad_count: usize, layers: BlockModelLayerFlags, layer_end_indices: [usize; 5], device: &wgpu::Device, buffer_reallocations: &mut HashMap<usize, wgpu::BufferAddress>) -> Option<(ChunkBindGroupDataBufferEntry, ChunkBindGroupInstanceBufferEntry)> {
+    pub fn add(&mut self, position: ChunkPosition, quad_count: usize, layers: BlockModelLayerFlags, layer_end_indices: [usize; 5], device: &wgpu::Device, buffer_reallocations: &mut HashMap<usize, wgpu::BufferAddress>) -> Option<(ChunkBindGroupDataBufferEntry, ChunkBindGroupInstanceBufferEntry)> {
         let quad_size = (quad_count * size_of::<GpuChunkQuad>()) as wgpu::BufferAddress;
         if let Some(lookup_result) = self.lookup.get(&position) {
             let data_entry = self.data_entries.get_mut(lookup_result.data_entry_index).expect("ChunkBindGroupLookupResult containing invalid entry");
@@ -558,7 +558,7 @@ impl ChunkDrawData {
     /// Allocates a new [`ChunkBindGroupDataBufferEntry`] in [`data_entries`](Self::data_entries) and returns a copy of it.
     /// 
     /// Returns `None` and does not allocate in the case `quad_size` exceeds [`max_size`](Self::max_size).
-    fn add_new_data(&mut self, debug_position: IVec3, quad_count: usize, quad_size: wgpu::BufferAddress, device: &wgpu::Device, buffer_allocations: &mut HashMap<usize, wgpu::BufferAddress>) -> Option<(usize, ChunkBindGroupDataBufferEntry)> {
+    fn add_new_data(&mut self, debug_position: ChunkPosition, quad_count: usize, quad_size: wgpu::BufferAddress, device: &wgpu::Device, buffer_allocations: &mut HashMap<usize, wgpu::BufferAddress>) -> Option<(usize, ChunkBindGroupDataBufferEntry)> {
         if quad_size > self.max_quad_buffer_size {
             eprintln!("[ChunkBindGroups] Failed to create data entry for chunk mesh at {debug_position}, too many quads [{quad_size}B / {}B]", self.max_quad_buffer_size);
             return None;
@@ -767,7 +767,7 @@ pub struct ChunkBindGroupLookupResult {
 
 /// [Chunk meshes](ChunkMesh) extracted from the main world.
 #[derive(Component, Default, Debug, Deref, DerefMut)]
-pub struct LastFrameChunkMeshes(pub HashMap<IVec3, Option<ChunkMesh>>);
+pub struct LastFrameChunkMeshes(pub HashMap<ChunkPosition, Option<ChunkMesh>>);
 
 // TODO: change this to closer match how it looks in the chunk shader.
 /// Per quad chunk data for use on the gpu.
@@ -848,7 +848,7 @@ pub struct ChunkInstanceData {
 #[derive(Debug)]
 pub struct ChunkMeshBufferEntry {
     /// Position of the chunk this entry is for.
-    position: IVec3,
+    position: ChunkPosition,
     /// Mesh to added to [`ChunkDrawData`].
     mesh: ChunkMesh,
     /// [`ChunkDrawData::data_entries`] entry holding this mesh's chunk/quad data.
@@ -1065,7 +1065,7 @@ pub fn update_chunk_bind_groups(
 
                 chunk_buffer_view
                     .slice(offset..(offset + size_of::<GpuChunkData>()))
-                    .copy_from_slice(bytemuck::bytes_of(&GpuChunkData::new(entry.position)));
+                    .copy_from_slice(bytemuck::bytes_of(&GpuChunkData::new(entry.position.0)));
             }
 
             // Advance loop.
