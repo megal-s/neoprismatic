@@ -1,4 +1,4 @@
-use std::ops::{Add, AddAssign, Sub, SubAssign, Mul, MulAssign, Div, DivAssign};
+use std::{fmt, ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Sub, SubAssign}};
 
 use glam::{IVec3, UVec3, Vec3, Vec3A};
 use neoprismatic_proc_macro::{Deref, DerefMut};
@@ -160,6 +160,12 @@ impl From<BlockPosition> for ChunkPosition {
     }
 }
 
+impl fmt::Display for ChunkPosition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 pos_math!(ChunkPosition);
 pos_math!(ChunkPosition, IVec3);
 pos_math!(ChunkPosition, i32);
@@ -243,6 +249,12 @@ impl From<ChunkPosition> for BlockPosition {
 impl From<ContainedBlockPosition> for BlockPosition {
     fn from(value: ContainedBlockPosition) -> Self {
         Self(value.0.as_ivec3())
+    }
+}
+
+impl fmt::Display for BlockPosition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
     }
 }
 
@@ -356,6 +368,12 @@ impl From<ChunkBlockIndex> for ContainedBlockPosition {
     fn from(value: ChunkBlockIndex) -> Self {
         // Safe as ChunkBlockIndex is a 1D equivalent of ContainedBlockPosition and thus shouldn't exceed what it allows.
         unsafe { Self::new(value.into()) }
+    }
+}
+
+impl fmt::Display for ContainedBlockPosition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
     }
 }
 
@@ -494,5 +512,11 @@ impl From<ChunkBlockIndex> for UVec3 {
             value.get_y(), 
             value.get_z(),
         )
+    }
+}
+
+impl fmt::Display for ChunkBlockIndex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
     }
 }
