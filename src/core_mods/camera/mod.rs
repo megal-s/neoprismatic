@@ -1,7 +1,7 @@
 use std::{marker::PhantomData, num::NonZeroU64, ops::Deref};
 
 use bevy_app::{App as BevyApp, Update};
-use bevy_ecs::{change_detection::DetectChangesMut, component::Component, entity::Entity, lifecycle::RemovedComponents, query::{Changed, Or, With}, resource::Resource, schedule::{IntoScheduleConfigs, SystemCondition, SystemSet, common_conditions::resource_changed}, system::{Query, Res, ResMut, System}, world::{FromWorld, World}};
+use bevy_ecs::{change_detection::{DetectChanges, DetectChangesMut}, component::Component, entity::Entity, lifecycle::RemovedComponents, query::{Changed, Or}, resource::Resource, schedule::{IntoScheduleConfigs, SystemSet, common_conditions::resource_changed}, system::{Query, Res, ResMut}, world::{FromWorld, Mut, Ref, World}};
 use glam::{Mat4, camera::rh};
 use hashbrown::HashMap;
 use wgpu::util::DeviceExt;
@@ -25,7 +25,7 @@ pub const CORE_CAMERA_DETAILS: HardcodedModEntry = HardcodedModEntry {
 
 pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app: &mut BevyApp) -> anyhow::Result<()> {
     bevy_app
-        .add_systems(Update, UpdateAspectRatioOnSurfaceChange::<LastMainSurfaceConfiguration, MainSurfaceConfiguration>::update_changed_aspect_ratios())
+        .add_systems(Update, UpdateAspectRatioOnSurfaceChange::<LastMainSurfaceConfiguration, MainSurfaceConfiguration>::update_changed_aspect_ratios)
         .sub_app_mut(RenderAppLabel)
             .init_resource::<CameraBindGroup>()
             .add_systems(Extract, (
@@ -50,7 +50,7 @@ pub struct CameraExtractSystem;
 
 /// Marker component that indicates an entity should have it's [`Camera`]'s aspect ratio updated when its target surface changes.
 /// 
-/// You will need to add [`UpdateAspectRatioOnSurfaceChange::update_changed_aspect_ratios`] or [`UpdateAspectRatioOnSurfaceChange::update_changed_aspect_ratios_without_last`] if `New`/`Old` are not their default values.
+/// You will need to add [`UpdateAspectRatioOnSurfaceChange::update_changed_aspect_ratios`] or [`UpdateAspectRatioOnSurfaceChange::update_changed_aspect_ratios_without_last`] if `New` and `Old` are not [`MainSurfaceConfiguration`] and [`LastMainSurfaceConfiguration`].
 #[derive(Component, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[require(Camera)]
 pub struct UpdateAspectRatioOnSurfaceChange<Old, New>(PhantomData<Old>, PhantomData<New>)
@@ -62,27 +62,40 @@ impl<Old, New> UpdateAspectRatioOnSurfaceChange<Old, New>
 where 
     Old: Resource + Deref<Target = wgpu::SurfaceConfiguration>,
     New: Resource + Deref<Target = wgpu::SurfaceConfiguration>, {
-    /// Returns a system that will update all camera aspect ratios targeting `Old` & `New` whenever the aspect ratio of the surface changes.
-    pub fn update_changed_aspect_ratios() -> bevy_ecs::schedule::ScheduleConfigs<Box<dyn System<In = (), Out = ()> + 'static>> {
-        Self::update_changed_aspect_ratios_internal.run_if(resource_changed::<New>.and_then(|old: Res<Old>, new: Res<New>| new.width != old.width || new.height != old.height)).in_set(CameraSystems::UpdateAspectRatios)
+    /// Updates all camera aspect ratios that have a [`UpdateAspectRatioOnSurfaceChange`] with matching generics whenever the width or height of `New` change.
+    pub fn update_changed_aspect_ratios(
+        new: Res<New>, 
+        old: Res<Old>,
+        cameras: Query<(Mut<Camera>, Ref<Self>)>,
+    ) {
+        let aspect_ratio = new.width as f32 / new.height as f32;
+        cameras.into_iter().for_each(|(mut camera, update)| {
+            if (new.is_changed() && (new.width != old.width || new.height != old.height)) 
+            || camera.is_added() || update.is_added() {
+                camera.aspect_ratio = aspect_ratio;
+            }
+        });
     }
+    // fn check_dimensions_changed(old: &Old, new: &New) -> bool {  }
 }
 
 impl<Old, New> UpdateAspectRatioOnSurfaceChange<Old, New>
 where 
     Old: Send + Sync + 'static,
     New: Resource + Deref<Target = wgpu::SurfaceConfiguration>, {
-    /// Returns a system that will update all camera aspect ratios targeting `Old` & `New` whenever the `New` resource changes.
+    /// Updates all camera aspect ratios that have a [`UpdateAspectRatioOnSurfaceChange`] with matching generics whenever `New` changes.
     /// 
     /// If possible its preferred you use [`UpdateAspectRatioOnSurfaceChange::update_changed_aspect_ratios`] as it will only update when the aspect ratio actually changes, rather than whenever the surface resource updates.
-    pub fn update_changed_aspect_ratios_without_last() -> bevy_ecs::schedule::ScheduleConfigs<Box<dyn System<In = (), Out = ()> + 'static>> {
-        Self::update_changed_aspect_ratios_internal.run_if(resource_changed::<New>).in_set(CameraSystems::UpdateAspectRatios)
-    }
-    
-    /// Internal only function that actually changes the aspect ratios.
-    fn update_changed_aspect_ratios_internal(new: Res<New>, cameras: Query<&mut Camera, With<Self>>) {
+    pub fn update_changed_aspect_ratios_without_last(
+        new: Res<New>, 
+        cameras: Query<(Mut<Camera>, Ref<Self>)>,
+    ) {
         let aspect_ratio = new.width as f32 / new.height as f32;
-        cameras.into_iter().for_each(|mut camera| camera.aspect_ratio = aspect_ratio);
+        cameras.into_iter().for_each(|(mut camera, update)| {
+            if new.is_changed() || camera.is_added() || update.is_added() {
+                camera.aspect_ratio = aspect_ratio;
+            }
+        });
     }
 }
 
