@@ -101,6 +101,21 @@ impl RunLengthBitVec {
         self.run_bits.get() + self.value_bits.get()
     }
 
+    /// Returns an iterator over all entries in this [`RunLengthBitVec`].
+    pub fn iter(&self) -> RunLengthBitVecIter<'_> {
+        RunLengthBitVecIter { bitvec: self, index: 0 }
+    }
+
+    /// Returns an iterator over all split entries in this [`RunLengthBitVec`].
+    pub fn iter_split(&self) -> RunLengthBitVecSplitIter<'_> {
+        RunLengthBitVecSplitIter { inner: self.iter() }
+    }
+
+    /// Consumes `self` and returns an iterator over all split entries in this [`RunLengthBitVec`].
+    pub fn into_iter_split(self) -> RunLengthBitVecSplitIntoIter {
+        RunLengthBitVecSplitIntoIter { inner: self.into_iter() }
+    }
+
     /// Splits an entry into its run length and value.
     pub fn split(&self, entry: u64) -> (u64, u64) {
         let mask = (1u64 << self.value_bits.get()) - 1;
@@ -109,6 +124,7 @@ impl RunLengthBitVec {
         (run, value)
     }
 
+    /// Joins a run length and value into an entry.
     pub fn join(&self, run: u64, value: u64) -> u64 {
         let mask = (1u64 << self.value_bits.get()) - 1;
         value & mask | run << self.value_bits.get() & !mask
@@ -308,7 +324,7 @@ impl RunLengthBitVec {
                 self.set_run(regular_index, left_run);
                 sums.set(regular_index, previous_sum + left_run);
                 self.insert_join(regular_index + 1, set_run, value);
-                sums.insert(regular_index, previous_sum + left_run + set_run);
+                sums.insert(regular_index + 1, previous_sum + left_run + set_run);
             }
         }
         else {
@@ -367,6 +383,160 @@ impl Default for RunLengthBitVec {
             buffer: Default::default(),
             count: 0,
         }
+    }
+}
+
+impl IntoIterator for RunLengthBitVec {
+    type Item = u64;
+    type IntoIter = RunLengthBitVecIntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        RunLengthBitVecIntoIter {
+            bitvec: self,
+            index: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RunLengthBitVecIter<'a> {
+    bitvec: &'a RunLengthBitVec,
+    index: usize,
+}
+
+impl<'a> RunLengthBitVecIter<'a> {
+    /// Returns this iterator but with all returned entries split.
+    pub fn split(self) -> RunLengthBitVecSplitIter<'a> {
+        self.into()
+    }
+}
+
+impl Iterator for RunLengthBitVecIter<'_> {
+    type Item = u64;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.index >= self.bitvec.count() {
+            return None;
+        }
+        let out = Some(self.bitvec.get(self.index));
+        self.index += 1;
+        out
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.index, Some(self.bitvec.count()))
+    }
+}
+
+impl<'a> From<RunLengthBitVecSplitIter<'a>> for RunLengthBitVecIter<'a> {
+    fn from(value: RunLengthBitVecSplitIter<'a>) -> Self {
+        value.inner
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RunLengthBitVecIntoIter {
+    bitvec: RunLengthBitVec,
+    index: usize,
+}
+
+impl RunLengthBitVecIntoIter {
+    /// Returns this iterator but with all returned entries split.
+    pub fn split(self) -> RunLengthBitVecSplitIntoIter {
+        self.into()
+    }
+}
+
+impl Iterator for RunLengthBitVecIntoIter {
+    type Item = u64;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.index >= self.bitvec.count() {
+            return None;
+        }
+        let out = Some(self.bitvec.get(self.index));
+        self.index += 1;
+        out
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.index, Some(self.bitvec.count()))
+    }
+}
+
+impl From<RunLengthBitVecSplitIntoIter> for RunLengthBitVecIntoIter {
+    fn from(value: RunLengthBitVecSplitIntoIter) -> Self {
+        value.inner
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RunLengthBitVecSplitIter<'a> {
+    inner: RunLengthBitVecIter<'a>,
+}
+
+impl<'a> RunLengthBitVecSplitIter<'a> {
+    /// Returns this iterator but without all returned entries being split.
+    pub fn join(self) -> RunLengthBitVecIter<'a> {
+        self.into()
+    }
+}
+
+impl Iterator for RunLengthBitVecSplitIter<'_> {
+    type Item = (u64, u64);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.inner.index >= self.inner.bitvec.count() {
+            return None;
+        }
+        let out = Some(self.inner.bitvec.get_split(self.inner.index));
+        self.inner.index += 1;
+        out
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
+impl<'a> From<RunLengthBitVecIter<'a>> for RunLengthBitVecSplitIter<'a> {
+    fn from(value: RunLengthBitVecIter<'a>) -> Self {
+        Self { inner: value }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RunLengthBitVecSplitIntoIter {
+    inner: RunLengthBitVecIntoIter,
+}
+
+impl RunLengthBitVecSplitIntoIter {
+    /// Returns this iterator but without all returned entries being split.
+    pub fn join(self) -> RunLengthBitVecIntoIter {
+        self.into()
+    }
+}
+
+impl Iterator for RunLengthBitVecSplitIntoIter {
+    type Item = (u64, u64);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.inner.index >= self.inner.bitvec.count() {
+            return None;
+        }
+        let out = Some(self.inner.bitvec.get_split(self.inner.index));
+        self.inner.index += 1;
+        out
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
+impl From<RunLengthBitVecIntoIter> for RunLengthBitVecSplitIntoIter {
+    fn from(value: RunLengthBitVecIntoIter) -> Self {
+        Self { inner: value }
     }
 }
 
@@ -448,6 +618,11 @@ impl BitVec {
     /// Number of bits.
     pub fn bits(&self) -> NonZeroU8 {
         self.bits
+    }
+
+    /// Returns an iterator over all elements in this [`BitVec`].
+    pub fn iter(&self) -> BitVecIter<'_> {
+        BitVecIter { bitvec: self, index: 0 }
     }
 
     /// Returns the entry at the given index.
@@ -554,6 +729,64 @@ impl Default for BitVec {
             buffer: Default::default(), 
             count: 0, 
         }
+    }
+}
+
+impl IntoIterator for BitVec {
+    type Item = u64;
+    type IntoIter = BitVecIntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        BitVecIntoIter {
+            bitvec: self,
+            index: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BitVecIter<'a> {
+    bitvec: &'a BitVec,
+    index: usize,
+}
+
+impl Iterator for BitVecIter<'_> {
+    type Item = u64;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.index >= self.bitvec.count() {
+            return None;
+        }
+        let out = Some(self.bitvec.get(self.index));
+        self.index += 1;
+        out
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.index, Some(self.bitvec.count()))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BitVecIntoIter {
+    bitvec: BitVec,
+    index: usize,
+}
+
+impl Iterator for BitVecIntoIter {
+    type Item = u64;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.index >= self.bitvec.count() {
+            return None;
+        }
+        let out = Some(self.bitvec.get(self.index));
+        self.index += 1;
+        out
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.index, Some(self.bitvec.count()))
     }
 }
 
