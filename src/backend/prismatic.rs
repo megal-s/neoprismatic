@@ -151,12 +151,6 @@ impl GpuState {
             .copied()
             .or(surface_capabilities.formats.first().copied())
             .ok_or(anyhow::anyhow!("No compatible texture format found for window surface"))?;
-        let surface_present_mode = surface_capabilities.present_modes
-            .iter()
-            .find(|p| matches!(p, wgpu::PresentMode::AutoNoVsync))
-            .copied()
-            .or(surface_capabilities.present_modes.first().copied())
-            .ok_or(anyhow::anyhow!("No compatible present mode found for window surface"))?;
 
         let window_size = window.inner_size();
         let surface_config = wgpu::SurfaceConfiguration {
@@ -165,7 +159,7 @@ impl GpuState {
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: window_size.width,
             height: window_size.height,
-            present_mode: surface_present_mode,
+            present_mode: wgpu::PresentMode::AutoNoVsync,
             desired_maximum_frame_latency: 2,
             alpha_mode: surface_capabilities.alpha_modes[0],
             view_formats: vec![],
