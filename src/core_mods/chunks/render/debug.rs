@@ -2,7 +2,7 @@ use bevy_ecs::{resource::Resource, system::{Commands, Populated, Res, ResMut}};
 use glam::{IVec3, Vec4};
 use wgpu::util::DeviceExt;
 
-use crate::{backend::{ecs::{entity::MainWorldCounterpart, render::{MainDevice, MainQueue, MainSurfaceConfiguration, MainSurfaceTexture}}, transform::AffineTransform}, core_mods::{camera::{CameraBindGroup, MainCamera}, chunks::{LENGTH, level::{LevelEntityLookup, LevelOwned, render::LevelDepthTexture}, position::{BlockPosition, ChunkPosition}}}, num_traits::Zero};
+use crate::{backend::{ecs::{entity::MainWorldCounterpart, render::{MainDevice, MainQueue, MainSurfaceConfiguration, MainSurfaceTexture}}, transform::AffineTransform}, core_mods::{camera::{CameraBindGroup, MainCamera}, chunks::{level::{LevelEntityLookup, LevelOwned, render::LevelDepthTexture}, position::{BlockPosition, ChunkPosition}}}, num_traits::Zero};
 
 /// Marker resource to indicate [`ChunkGridDisplay`] should be enabled.
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]

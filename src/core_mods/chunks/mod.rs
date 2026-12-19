@@ -1,12 +1,12 @@
 use std::{mem, num::NonZeroU8};
 
-use bevy_app::App as BevyApp;
-use bevy_ecs::{schedule::{IntoScheduleConfigs, SystemCondition, common_conditions::{not, resource_added, resource_exists}}, world::World};
-use bevy_tasks::AsyncComputeTaskPool;
+use bevy_app::{App as BevyApp, Update};
+use bevy_ecs::{schedule::{IntoScheduleConfigs, SystemCondition, common_conditions::{not, resource_exists}}, system::Res, world::World};
+use bevy_time::Time;
 use glam::{IVec3, UVec3};
 use neoprismatic_proc_macro::{Deref, DerefMut};
 
-use crate::{backend::{ecs::{entity::SyncEntityCounterpartsSystem, extract::Extract, render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, ecs::ModLoadingCompleted, entry::HardcodedModEntry}, transform::ComputeAffineTransformOnChange}, bitvec::{BitVec, RunLengthBitVec}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::{CORE_CAMERA_DETAILS, Camera, MainCamera, UpdateAspectRatioOnSurfaceChange}, chunks::{block::{BlockEntry, render::{BlockQuadBindGroup, BlockRenderData, BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_block_models, read_mod_block_textures}}, level::{LevelEntityLookup, LevelId, LevelOwned, render::recreate_level_depth_textures, replicate_level_ids, replicate_level_owned}, position::{ChunkBlockIndex, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines, build::{ChunkMesh, ChunkMeshBuilder, replicate_chunk_meshing_components}, debug::{ChunkGridDisplay, ChunkGridDisplayEnabled, draw_chunk_grid_display, update_chunk_grid_display_positions}, draw_chunk_meshes, extract_finished_chunk_meshes, update_chunk_bind_groups}}, debug::{CORE_DEBUG_DETAILS, DebugMovementController, DebugRotationController}}, num_traits::One};
+use crate::{backend::{ecs::{entity::SyncEntityCounterpartsSystem, extract::Extract, render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, ecs::ModLoadingCompleted, entry::HardcodedModEntry}, transform::ComputeAffineTransformOnChange}, bitvec::{BitVec, RunLengthBitVec}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::{CORE_CAMERA_DETAILS, Camera, MainCamera, UpdateAspectRatioOnSurfaceChange}, chunks::{block::{BlockEntry, render::{BlockQuadBindGroup, BlockRenderData, BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_block_models, read_mod_block_textures}}, level::{LevelEntityLookup, LevelId, LevelOwned, render::recreate_level_depth_textures, replicate_level_ids, replicate_level_owned}, position::{ChunkBlockIndex, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines, build::{ChunkMesh, ChunkMeshBuilder, replicate_chunk_meshing_components}, debug::{ChunkGridDisplay, ChunkGridDisplayEnabled, draw_chunk_grid_display, update_chunk_grid_display_positions}, draw_chunk_meshes, extract_finished_chunk_meshes, update_chunk_bind_groups}}, debug::{DebugMovementController, DebugRotationController}}, num_traits::One};
 
 pub mod block;
 pub mod level;
@@ -106,14 +106,17 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
 
     // Debug code, will remove later
     println!("Debug code loaded from crate::core_mods::chunks::on_load");
-    bevy_app.sub_app_mut(RenderAppLabel).init_resource::<ChunkGridDisplayEnabled>();
+    // bevy_app.sub_app_mut(RenderAppLabel).init_resource::<ChunkGridDisplayEnabled>();
+    bevy_app.add_systems(Update, |time: Res<Time>| println!("{} FPS", 1000 / time.delta().as_millis()));
     bevy_app.add_systems(ModLoadingCompleted, |world: &mut World| {
         let level_id = LevelId::new();
 
         world
             .spawn((
                 LevelOwned::from(level_id),
-                DebugMovementController::default(),
+                DebugMovementController {
+                    speed: 50.,
+                },
                 DebugRotationController::default(),
                 MainCamera {
                     priority: MainCamera::PLAYER_PRIORITY,
@@ -134,7 +137,7 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
         let mut set_filled = |pos: IVec3, from: UVec3, to: UVec3| {
             let ml = ml.clone();
             let ql = ql.clone();
-            builder.0.insert(pos, Some(AsyncComputeTaskPool::get().spawn(async move { ChunkMesh::build(render::build::ChunkMeshingContext { 
+            builder.insert(pos, async move { ChunkMesh::build(render::build::ChunkMeshingContext { 
                 chunks: std::array::from_fn(|i| if i != 13 { None } else {
                     let mut c = ChunkContents::filled(BlockRenderData { block_model_index: None });
                     c.push_palette_entry(BlockRenderData { block_model_index: Some(0) });
@@ -143,11 +146,19 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
                 }), 
                 model_lookup: ml, 
                 quad_lookup: ql, 
-            }) })));
+            }) });
         };
 
-        set_filled(IVec3::ZERO, UVec3::ZERO, UVec3::splat(31));
+        // for x in -200..0 {
+        //     for z in -200..0 {
+        //         set_filled(IVec3::new(x, 0, z), UVec3::ZERO, UVec3::splat(31));
+        //         set_filled(IVec3::new(x, -1, z), UVec3::ZERO, UVec3::splat(31));
+        //         set_filled(IVec3::new(x, -2, z), UVec3::ZERO, UVec3::splat(31));
+        //     }
+        // }
 
+        set_filled(IVec3::ZERO, UVec3::ZERO, UVec3::splat(31));
+        
         set_filled(IVec3::new(2, 0, 0), UVec3::ZERO, UVec3::new(15, 31, 31));
         set_filled(IVec3::new(0, 2, 0), UVec3::ZERO, UVec3::new(31, 15, 31));
         set_filled(IVec3::new(0, 0, 2), UVec3::ZERO, UVec3::new(31, 31, 15));
@@ -156,8 +167,6 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
         set_filled(IVec3::new(2, 0, 2), UVec3::ZERO, UVec3::new(15, 31, 15));
         set_filled(IVec3::new(0, 2, 2), UVec3::ZERO, UVec3::new(31, 15, 15));
         set_filled(IVec3::new(2, 2, 2), UVec3::ZERO, UVec3::new(15, 15, 15));
-
-        
 
         world
             .spawn((

@@ -866,13 +866,9 @@ pub fn extract_finished_chunk_meshes(
         let Ok(mut last_frame_chunk_meshes) = render_world_meshes.get_mut(*render_world_counterpart.get()) else {
             return;
         };
-        let mut meshes = HashMap::new();
 
-        chunk_mesh_builder.0.extract_if(|_, maybe_task| maybe_task.as_ref().is_none_or(|task| task.is_finished())).for_each(|(position, maybe_task)| {
-            // Safe as we're getting our keys directly from another hashmap.
-            unsafe { meshes.insert_unique_unchecked(position, maybe_task.map(futures_lite::future::block_on)) };
-        });
-        last_frame_chunk_meshes.0 = meshes;
+        chunk_mesh_builder.read_removed().for_each(|position| { last_frame_chunk_meshes.insert(position, None); });
+        chunk_mesh_builder.read_finished().for_each(|(position, mesh)| { last_frame_chunk_meshes.insert(position, Some(mesh)); });
     });
 }
 

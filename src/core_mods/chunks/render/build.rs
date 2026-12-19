@@ -1,14 +1,70 @@
+use std::vec::IntoIter;
+
+use async_channel::{Receiver, Sender};
 use bevy_ecs::{component::Component, query::{Added, With}, system::{Commands, Res}};
-use bevy_tasks::Task;
+use bevy_tasks::{AsyncComputeTaskPool, Task};
 use bitflags::bitflags_match;
 use glam::{IVec3, U8Vec2, U8Vec3, USizeVec3, UVec3};
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet, hash_map::Entry, hash_set::Drain};
 
 use crate::{axis::{IAxis, IAxisFlags, UAxis, UAxisFlags}, backend::ecs::{entity::{RenderWorldCounterpart, RenderWorldReplicated}, render::MainDevice}, core_mods::chunks::{ChunkContents, LENGTH, LENGTH_SQ, PADDED_LENGTH, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockModelLookup, BlockModelPartTextureDetails, BlockRenderData, SharedBlockModelLookup, SharedBlockQuadStore}, position::{ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkDrawData, GpuChunkQuad, LastFrameChunkMeshes}}, replicate_components};
 
-#[derive(Component, Default, Debug)]
+#[derive(Component, Debug)]
 #[require(RenderWorldReplicated)]
-pub struct ChunkMeshBuilder(pub HashMap<IVec3, Option<Task<ChunkMesh>>>);
+pub struct ChunkMeshBuilder {
+    removed: HashSet<IVec3>,
+    tasks: HashMap<IVec3, Task<ChunkMesh>>,
+    sender: Sender<IVec3>,
+    receiver: Receiver<IVec3>,
+}
+
+impl ChunkMeshBuilder {
+    /// Inserts a new chunk mesh task.
+    pub fn insert(&mut self, position: IVec3, future: impl Future<Output = ChunkMesh> + Send + 'static) {
+        let sender = self.sender.clone();
+        self.tasks.insert(position, AsyncComputeTaskPool::get().spawn(async move {
+            let mesh = future.await;
+            let _ = sender.send(position).await;
+            mesh
+        }));
+        self.removed.remove(&position);
+    }
+
+    /// Marks a mesh as removed, cancelling the meshing task associated with it if one exists.
+    pub fn remove(&mut self, position: IVec3) {
+        self.removed.insert(position);
+        self.tasks.remove(&position);
+    }
+
+    /// Reads all removed chunk meshes.
+    pub fn read_removed(&mut self) -> Drain<'_, IVec3> {
+        self.removed.drain()
+    }
+
+    /// Reads all finished chunk meshes.
+    pub fn read_finished(&mut self) -> IntoIter<(IVec3, ChunkMesh)> {
+        let mut finished = Vec::new();
+        while let Ok(position) = self.receiver.try_recv() {
+            if let Entry::Occupied(entry) = self.tasks.entry(position) 
+            && entry.get().is_finished() {
+                finished.push((position, futures_lite::future::block_on(entry.remove())));
+            }
+        }
+        finished.into_iter()
+    }
+}
+
+impl Default for ChunkMeshBuilder {
+    fn default() -> Self {
+        let (sender, receiver) = async_channel::unbounded();
+        Self { 
+            removed: Default::default(),
+            tasks: Default::default(), 
+            sender, 
+            receiver, 
+        }
+    }
+}
 
 replicate_components! {
     /// Creates chunk meshing components to the render world when a [`ChunkMeshBuilder`] is added. 
