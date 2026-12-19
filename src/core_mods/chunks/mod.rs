@@ -3,7 +3,7 @@ use std::{mem, num::NonZeroU8};
 use bevy_app::App as BevyApp;
 use bevy_ecs::{schedule::{IntoScheduleConfigs, SystemCondition, common_conditions::{not, resource_added, resource_exists}}, world::World};
 use bevy_tasks::AsyncComputeTaskPool;
-use glam::UVec3;
+use glam::{IVec3, UVec3};
 use neoprismatic_proc_macro::{Deref, DerefMut};
 
 use crate::{backend::{ecs::{entity::SyncEntityCounterpartsSystem, extract::Extract, render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, ecs::ModLoadingCompleted, entry::HardcodedModEntry}, transform::ComputeAffineTransformOnChange}, bitvec::{BitVec, RunLengthBitVec}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::{CORE_CAMERA_DETAILS, Camera, MainCamera, UpdateAspectRatioOnSurfaceChange}, chunks::{block::{BlockEntry, render::{BlockQuadBindGroup, BlockRenderData, BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_block_models, read_mod_block_textures}}, level::{LevelEntityLookup, LevelId, LevelOwned, render::recreate_level_depth_textures, replicate_level_ids, replicate_level_owned}, position::{ChunkBlockIndex, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines, build::{ChunkMesh, ChunkMeshBuilder, replicate_chunk_meshing_components}, debug::{ChunkGridDisplay, ChunkGridDisplayEnabled, draw_chunk_grid_display, update_chunk_grid_display_positions}, draw_chunk_meshes, extract_finished_chunk_meshes, update_chunk_bind_groups}}, debug::{CORE_DEBUG_DETAILS, DebugMovementController, DebugRotationController}}, num_traits::One};
@@ -126,72 +126,39 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
                 ComputeAffineTransformOnChange,
             ));
 
-        let ml = world.resource::<SharedBlockModelLookup>().clone();
-        let ql = world.resource::<SharedBlockQuadStore>().clone();
         let mut builder = ChunkMeshBuilder::default();
-        builder.0.insert(glam::IVec3::new(0, 2, 0), Some(AsyncComputeTaskPool::get().spawn(async move { ChunkMesh::build(render::build::ChunkMeshingContext { 
-            chunks: std::array::from_fn(|i| if i != 13 { None } else {
-                let mut c = ChunkContents::filled(BlockRenderData { block_model_index: None });
-                c.push_palette_entry(BlockRenderData { block_model_index: Some(0) });
-                // c.set_block(ContainedBlockPosition::try_new(UVec3::new(0, 0, 0)).unwrap(), BlockPaletteIndex(1));
-                
-                // let mut set = |pos: UVec3| {
-                //     println!("Setting {pos} with run 1");
-                //     c.set_block(ContainedBlockPosition::try_new(pos).unwrap(), BlockPaletteIndex(1));
-                //     println!("Current volumes {:?}", (0..c.volume.count()).into_iter().map(|i| c.volume.get_split(i)).collect::<Vec<_>>());
-                // };
-
-                // set(UVec3::new(0, 0, 0));
-                // set(UVec3::new(1, 0, 0));
-                // set(UVec3::new(0, 0, 1));
-                // set(UVec3::new(1, 0, 1));
-                // set(UVec3::new(0, 1, 0));
-                // set(UVec3::new(1, 1, 0));
-                // set(UVec3::new(0, 1, 1));
-                // set(UVec3::new(1, 1, 1));
-
-                c.fill_blocks(ContainedBlockPosition::try_new(UVec3::new(0, 0, 0)).unwrap(), ContainedBlockPosition::try_new(UVec3::new(31, 31, 15)).unwrap(), BlockPaletteIndex(1));
-                Some(c)
-            }), 
-            model_lookup: ml, 
-            quad_lookup: ql, 
-        }) })));
-        let ml = world.resource::<SharedBlockModelLookup>().clone();
-        let ql = world.resource::<SharedBlockQuadStore>().clone();
-        builder.0.insert(glam::IVec3::ZERO, Some(AsyncComputeTaskPool::get().spawn(async move { ChunkMesh::build(render::build::ChunkMeshingContext { 
-            chunks: std::array::from_fn(|i| if i != 13 { None } else { Some(ChunkContents::filled(BlockRenderData { block_model_index: Some(0) })) }), 
-            model_lookup: ml, 
-            quad_lookup: ql, 
-        }) })));
-        let ml = world.resource::<SharedBlockModelLookup>().clone();
-        let ql = world.resource::<SharedBlockQuadStore>().clone();
-        builder.0.insert(glam::IVec3::new(2, 0, 0), Some(AsyncComputeTaskPool::get().spawn(async move { ChunkMesh::build(render::build::ChunkMeshingContext { 
-            chunks: std::array::from_fn(|i| if i != 13 { None } else { Some(ChunkContents::filled(BlockRenderData { block_model_index: Some(0) })) }), 
-            model_lookup: ml, 
-            quad_lookup: ql, 
-        }) })));
-        let ml = world.resource::<SharedBlockModelLookup>().clone();
-        let ql = world.resource::<SharedBlockQuadStore>().clone();
-        builder.0.insert(glam::IVec3::new(0, 0, 2), Some(AsyncComputeTaskPool::get().spawn(async move { ChunkMesh::build(render::build::ChunkMeshingContext { 
-            chunks: std::array::from_fn(|i| if i != 13 { None } else { Some(ChunkContents::filled(BlockRenderData { block_model_index: Some(0) })) }), 
-            model_lookup: ml, 
-            quad_lookup: ql, 
-        }) })));
-        let ml = world.resource::<SharedBlockModelLookup>().clone();
-        let ql = world.resource::<SharedBlockQuadStore>().clone();
-        builder.0.insert(glam::IVec3::new(2, 0, 2), Some(AsyncComputeTaskPool::get().spawn(async move { ChunkMesh::build(render::build::ChunkMeshingContext { 
-            chunks: std::array::from_fn(|i| if i != 13 { None } else { 
-                let mut c = ChunkContents::filled(BlockRenderData { block_model_index: Some(0) });
-                c.push_palette_entry(BlockRenderData { block_model_index: None });
-                c.volume.push_join(LENGTH_CU as u64 / 2, 1);
-                c.volume.set_join(0, (LENGTH_CU - (LENGTH_CU / 2)) as u64, 0);
-                c.volume_sums = c.volume.as_sum_lengths_sized(LENGTH_CU_BITS);
-                Some(c)
-            }), 
-            model_lookup: ml, 
-            quad_lookup: ql, 
-        }) })));
         
+        let ml = world.resource::<SharedBlockModelLookup>().clone();
+        let ql = world.resource::<SharedBlockQuadStore>().clone();
+        
+        let mut set_filled = |pos: IVec3, from: UVec3, to: UVec3| {
+            let ml = ml.clone();
+            let ql = ql.clone();
+            builder.0.insert(pos, Some(AsyncComputeTaskPool::get().spawn(async move { ChunkMesh::build(render::build::ChunkMeshingContext { 
+                chunks: std::array::from_fn(|i| if i != 13 { None } else {
+                    let mut c = ChunkContents::filled(BlockRenderData { block_model_index: None });
+                    c.push_palette_entry(BlockRenderData { block_model_index: Some(0) });
+                    c.fill_blocks(ContainedBlockPosition::try_new(from).unwrap(), ContainedBlockPosition::try_new(to).unwrap(), BlockPaletteIndex(1));
+                    Some(c)
+                }), 
+                model_lookup: ml, 
+                quad_lookup: ql, 
+            }) })));
+        };
+
+        set_filled(IVec3::ZERO, UVec3::ZERO, UVec3::splat(31));
+
+        set_filled(IVec3::new(2, 0, 0), UVec3::ZERO, UVec3::new(15, 31, 31));
+        set_filled(IVec3::new(0, 2, 0), UVec3::ZERO, UVec3::new(31, 15, 31));
+        set_filled(IVec3::new(0, 0, 2), UVec3::ZERO, UVec3::new(31, 31, 15));
+
+        set_filled(IVec3::new(2, 2, 0), UVec3::ZERO, UVec3::new(15, 15, 31));
+        set_filled(IVec3::new(2, 0, 2), UVec3::ZERO, UVec3::new(15, 31, 15));
+        set_filled(IVec3::new(0, 2, 2), UVec3::ZERO, UVec3::new(31, 15, 15));
+        set_filled(IVec3::new(2, 2, 2), UVec3::ZERO, UVec3::new(15, 15, 15));
+
+        
+
         world
             .spawn((
                 level_id,
@@ -410,7 +377,7 @@ impl<T> ChunkContents<T> {
 
     /// Flattens an area down to a 1D length so that we may take advantage of the fact our data is run length encoded.
     pub fn flatten_area(from: ContainedBlockPosition, to: &mut ContainedBlockPosition) -> u32 {
-        // Safe as we only ever set vector components to 0.
+        // Safe as we're setting values directly from another ContainedBlockPosition.
         let to = unsafe { to.get_mut() };
 
         let x_len = to.x - from.x + 1;
@@ -418,14 +385,15 @@ impl<T> ChunkContents<T> {
             return x_len;
         }
         
-        to.z = 0;
-        let z_len = to.z - from.z + 1;
-        if z_len != LENGTH as u32 {
+        let z_len = to.z - from.z;
+        to.z = from.z;
+        if z_len != LENGTH as u32 - 1 {
             return x_len + z_len * LENGTH as u32;
         }
-
-        to.y = 0;
-        x_len + z_len * LENGTH as u32 + (to.y - from.y + 1) * LENGTH_SQ as u32
+        
+        let len = x_len + z_len * LENGTH as u32 + (to.y - from.y) * LENGTH_SQ as u32;
+        to.y = from.y;
+        len
     }
 }
 

@@ -214,10 +214,10 @@ fn bilerp_uv(v0: vec4f, v1: vec4f, delta: vec2f) -> vec2f {
 fn debug_color(face: u32) -> vec4f {
     const SWIZ = vec2f(1,0);
     switch face {
-        case 0 { return SWIZ.xyyx; }
-        case 1 { return SWIZ.xyxx; }
-        case 2 { return SWIZ.yxyx; }
-        case 3 { return SWIZ.xxyx; }
+        case 2 { return SWIZ.xyyx; }
+        case 3 { return SWIZ.xyxx; }
+        case 0 { return SWIZ.yxyx; }
+        case 1 { return SWIZ.xxyx; }
         case 4 { return SWIZ.yyxx; }
         case 5 { return SWIZ.yxxx; }
         default { return SWIZ.xxxx; }

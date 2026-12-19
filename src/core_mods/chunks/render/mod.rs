@@ -435,13 +435,13 @@ impl ChunkDrawData {
             draw_args_buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ChunkDrawData::draw_args_buffer"),
                 size: (size_of::<DrawIndexedIndirectArgs>() * 6) as wgpu::BufferAddress,
-                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
             instance_buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ChunkDrawData::instance_buffer"),
                 size: (size_of::<ChunkInstanceData>() * 6) as wgpu::BufferAddress,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
             chunk_data_buffer,
@@ -846,11 +846,11 @@ pub struct ChunkInstanceData {
 
 /// Organization type used to make [`update_chunk_bind_groups`] a little cleaner.
 #[derive(Debug)]
-pub struct ChunkMeshBufferEntry<'a> {
+pub struct ChunkMeshBufferEntry {
     /// Position of the chunk this entry is for.
     position: IVec3,
     /// Mesh to added to [`ChunkDrawData`].
-    mesh: &'a ChunkMesh,
+    mesh: ChunkMesh,
     /// [`ChunkDrawData::data_entries`] entry holding this mesh's chunk/quad data.
     buffer_data_entry: ChunkBindGroupDataBufferEntry,
     /// [`ChunkDrawData::instance_entries`] entry hoding this mesh's instance data.
@@ -877,7 +877,7 @@ pub fn extract_finished_chunk_meshes(
 }
 
 pub fn update_chunk_bind_groups(
-    meshes: Populated<(&LastFrameChunkMeshes, &mut ChunkDrawData), Changed<LastFrameChunkMeshes>>,
+    meshes: Populated<(&mut LastFrameChunkMeshes, &mut ChunkDrawData), Changed<LastFrameChunkMeshes>>,
     bind_group_layouts: Res<ChunkBindGroupLayouts>,
     mut index_buffer: ResMut<ChunkIndexBuffer>,
     main_device: Res<MainDevice>,
@@ -886,22 +886,22 @@ pub fn update_chunk_bind_groups(
     // Store highest quad in case we need to grow our index buffer.
     let mut highest_quad_count = 0;
     // Iterate through meshes modified/removed this frame and update each level's `ChunkDrawData`.
-    meshes.into_iter().for_each(|(last_frame_meshes, mut draw_data)| {
+    meshes.into_iter().filter(|(lfcm, _)| !lfcm.0.is_empty()).for_each(|(mut last_frame_meshes, mut draw_data)| {
         let initial_chunk_data_size = draw_data.chunk_data_buffer.size();
         let initial_quad_data_size = draw_data.quad_data_buffers.iter().map(|b| b.size()).sum::<wgpu::BufferAddress>();
         
-        let (modified, removed): (Vec<_>, Vec<_>) = last_frame_meshes.0.iter().partition(|(_, mesh)| mesh.is_some());
+        let (modified, removed): (Vec<_>, Vec<_>) = last_frame_meshes.0.drain().partition(|(_, mesh)| mesh.is_some());
         for (position, _) in removed {
-            draw_data.remove(position);
+            draw_data.remove(&position);
         }
 
         let mut buffer_allocations = HashMap::new();
         let mut modified = modified.into_iter().filter_map(|(position, mesh)| {
-            let mesh = mesh.as_ref().unwrap();
+            let mesh = mesh.unwrap();
             // TODO: we're currently just passing in all of our mesh's data, we could probably replace these params with a direct mesh reference.
-            let (buffer_data_entry, buffer_instance_entry) = draw_data.add(*position, mesh.quads.len(), mesh.layers, mesh.layer_end_indices, &main_device, &mut buffer_allocations)?;
+            let (buffer_data_entry, buffer_instance_entry) = draw_data.add(position, mesh.quads.len(), mesh.layers, mesh.layer_end_indices, &main_device, &mut buffer_allocations)?;
             Some(ChunkMeshBufferEntry {
-                position: *position,
+                position,
                 mesh,
                 buffer_data_entry,
                 buffer_instance_entry,
@@ -910,6 +910,7 @@ pub fn update_chunk_bind_groups(
         
         let mut encoder = main_device.create_command_encoder(&wgpu::wgt::CommandEncoderDescriptor { label: None });
         
+        // TODO: clean up buffer resizing
         for (buffer_index, size) in buffer_allocations {
             let old_buffer = &draw_data.quad_data_buffers[buffer_index];
             let new_buffer = main_device.create_buffer(&wgpu::BufferDescriptor {
@@ -947,6 +948,42 @@ pub fn update_chunk_bind_groups(
             );
 
             draw_data.chunk_data_buffer = new_buffer;
+        }
+
+        if (draw_data.draw_arg_count * size_of::<ChunkInstanceData>()) as u64 > draw_data.instance_buffer.size()
+        || (draw_data.draw_arg_count * size_of::<DrawIndexedIndirectArgs>()) as u64 > draw_data.draw_args_buffer.size() {
+            let new_buffer_size = draw_data.draw_arg_count.next_power_of_two();
+            
+            let new_instance_buffer = main_device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ChunkDrawData::instance_buffer"),
+                size: ((new_buffer_size * size_of::<ChunkInstanceData>()) as u64).min(draw_data.max_quad_buffer_size),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let new_draw_args_buffer = main_device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ChunkDrawData::draw_args_buffer"),
+                size: ((new_buffer_size * size_of::<DrawIndexedIndirectArgs>()) as u64).min(draw_data.max_quad_buffer_size),
+                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+
+            encoder.copy_buffer_to_buffer(
+                &draw_data.instance_buffer, 
+                0, 
+                &new_instance_buffer, 
+                0, 
+                draw_data.instance_buffer.size(),
+            );
+            encoder.copy_buffer_to_buffer(
+                &draw_data.draw_args_buffer, 
+                0, 
+                &new_draw_args_buffer, 
+                0, 
+                draw_data.draw_args_buffer.size(),
+            );
+
+            draw_data.instance_buffer = new_instance_buffer;
+            draw_data.draw_args_buffer = new_draw_args_buffer;
         }
 
         // TODO: we'll need to resize instance & draw args buffers.

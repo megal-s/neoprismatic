@@ -92,6 +92,7 @@ pub struct ExtractedState<P: SystemParam + 'static> {
     extracted_world_state: <Res<'static, ExtractedWorld> as SystemParam>::State,
 }
 
+// TODO: make all systems using ExtractedMut that can check their conditions using Extracted beforehand do so before actually running and taking exclusive access to ExtractedMut.
 /// System param that allows mutable access to other system params from the [`ExtractedWorld`] during [`Extract`].<br>
 /// *[`ExtractedWorld`] will always be the main world if present in the render world.* 
 /// 
