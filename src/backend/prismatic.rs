@@ -565,6 +565,7 @@ impl ApplicationHandler<()> for Prismatic {
             else if let Some(main_gpu_state) = self.main_window_state.gpu_state.as_mut() && (main_gpu_state.force_reconfig_next_frame || force_main_surface_reconfigure) {
                 let surface_config = main_gpu_state.surface_config.lock().clone();
                 main_gpu_state.surface.configure(&main_gpu_state.device, &surface_config);
+                main_gpu_state.force_reconfig_next_frame = false;
                 
                 // Insert surface config into main world so that we can use it to update our camera aspect ratios.
                 let maybe_last_surface_config = bevy_app.world_mut().remove_resource::<MainSurfaceConfiguration>();
@@ -651,7 +652,7 @@ fn initialize_bevy_app() -> BevyApp {
 
     let mut render_app = BevySubApp::new();
     render_app.update_schedule = Some(Render.intern());
-
+    
     render_app.set_extract(move |main_world, render_world| {
         run_schedule_in_render_world_with_extract(main_world, render_world, Extract);
     });
