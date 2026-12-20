@@ -387,6 +387,7 @@ impl Chunk {
     }
 
     /// Returns the [palette index strips](BlockPaletteIndexStrip) of all blocks.
+    #[doc(alias = "get_all_blocks")]
     pub fn get_blocks_all(&self) -> Vec<BlockPaletteIndexStrip> {
         self.contents.get_blocks_all()
     }
@@ -418,6 +419,7 @@ impl Chunk {
     /// Sets the blocks between `from` and `to` (inclusive) to the given palette index.
     /// 
     /// Will fail if `palette_index` does not point to an entry within this chunk's block palette.
+    #[doc(alias = "fill_blocks")]
     pub fn set_blocks(&mut self, from: ContainedBlockPosition, to: ContainedBlockPosition, palette_index: BlockPaletteIndex) {
         let Some(set_entry) = self.contents.get_palette_entry(palette_index) else {
             return;
@@ -435,6 +437,7 @@ impl Chunk {
     /// Sets all blocks to the given palette index.
     /// 
     /// Will fail if `palette_index` does not point to an entry within this chunk's block palette.
+    #[doc(alias = "set_all_blocks", alias = "fill_blocks_all", alias = "fill_all_blocks")]
     pub fn set_blocks_all(&mut self, palette_index: BlockPaletteIndex) {
         let Some(set_entry) = self.contents.get_palette_entry(palette_index) else {
             return;
@@ -631,6 +634,7 @@ impl<T> ChunkContents<T> {
 
     // TODO: consider replacing output with BlockPaletteIndexStripIter
     /// Returns the [palette index strips](BlockPaletteIndexStrip) of all blocks.
+    #[doc(alias = "get_all_blocks")]
     pub fn get_blocks_all(&self) -> Vec<BlockPaletteIndexStrip> {
         let mut strips = Vec::with_capacity(self.volume.count());
         let mut sum = 0;
@@ -700,7 +704,6 @@ impl<T> ChunkContents<T> {
         self.grow_max_palette_size(self.palette.len());
     }
 
-    // TODO: this needs to return the palette index of the entry that was here previously
     /// Sets the block at `position` to the given palette index.
     /// 
     /// Returns the block previously at `position`.
@@ -708,7 +711,6 @@ impl<T> ChunkContents<T> {
         self.set_block_at(ChunkBlockIndex::from(position), palette_index)
     }
 
-    // TODO: this needs to return the palette index of the entry that was here previously
     /// Sets the block at `block_index` to the given palette index.
     /// 
     /// Returns the block previously at `position`.
@@ -718,10 +720,10 @@ impl<T> ChunkContents<T> {
         BlockPaletteIndex(replaced[0].1 as usize)
     }
 
-    // TODO: this needs to return the palette indexes of the entries that were here previously
     /// Sets the blocks between `from` and `to` (inclusive) to the given palette index.
     /// 
     /// Returns all blocks previously within the given range.
+    #[doc(alias = "fill_blocks")]
     pub fn set_blocks(&mut self, from: ContainedBlockPosition, mut to: ContainedBlockPosition, palette_index: BlockPaletteIndex) -> BlockPaletteIndexStripIter {
         let len = Self::flatten_area(from, &mut to);
         if len == LENGTH_CU as u32 {
@@ -748,6 +750,7 @@ impl<T> ChunkContents<T> {
     /// Sets all blocks to the given palette index.
     /// 
     /// Returns all blocks previously in the chunk.
+    #[doc(alias = "set_all_blocks", alias = "fill_blocks_all", alias = "fill_all_blocks")]
     pub fn set_blocks_all(&mut self, palette_index: BlockPaletteIndex) -> BlockPaletteIndexStripIter {
         let volume_value_bits = self.volume.value_bits();
         let old_volume = mem::replace(&mut self.volume, RunLengthBitVec::new_sized(LENGTH_CU_BITS, volume_value_bits, 1));
