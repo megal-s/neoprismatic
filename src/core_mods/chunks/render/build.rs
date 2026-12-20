@@ -93,7 +93,7 @@ replicate_components! {
 pub struct ChunkMeshingContext {
     pub chunks: [Option<ChunkContents<BlockRenderData>>; 3*3*3],
     pub model_lookup: SharedBlockModelLookup,
-    pub quad_lookup: SharedBlockQuadStore,
+    pub quad_store: SharedBlockQuadStore,
 }
 
 impl ChunkMeshingContext {
@@ -282,7 +282,7 @@ impl ChunkMesh {
                         continue;
                     }
 
-                    for (part, quad) in model.parts[range].iter().filter_map(|part| Some((part, context.quad_lookup.get(part.quad_index as usize)?))) {
+                    for (part, quad) in model.parts[range].iter().filter_map(|part| Some((part, context.quad_store.get(part.quad_index as usize)?))) {
                         Self::push_y_face(
                             part.quad_index,
                             part.texture_details,
@@ -471,7 +471,7 @@ impl ChunkMesh {
                         continue;
                     }
 
-                    for (part, quad) in model.parts[range].iter().filter_map(|part| Some((part, context.quad_lookup.get(part.quad_index as usize)?))) {
+                    for (part, quad) in model.parts[range].iter().filter_map(|part| Some((part, context.quad_store.get(part.quad_index as usize)?))) {
                         match IS_X {
                             true => Self::push_x_face(
                                 part.quad_index,
