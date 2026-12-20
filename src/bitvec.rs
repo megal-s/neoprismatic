@@ -179,6 +179,48 @@ impl RunLengthBitVec {
         write_buf(&mut self.buffer[(bit_index / 8)..], value_bits, (bit_index % 8) as u8, value & ((1 << value_bits) - 1));
     }
 
+    /// Sets the entry at the given index and returns the previous value.
+    pub fn replace(&mut self, index: usize, entry: u64) -> u64 {
+        let entry_bits = self.entry_bits();
+        let bit_index = entry_bits as usize * index;
+
+        let buf_index = bit_index / 8;
+        let bit_offset = (bit_index % 8) as u8;
+        let previous = read_buf(&self.buffer[buf_index..], entry_bits, bit_offset);
+        write_buf(&mut self.buffer[buf_index..], entry_bits, bit_offset, entry & ((1 << entry_bits) - 1));
+        previous
+    }
+
+    /// Joins and sets the entry at the given index, returning the previous value.
+    pub fn replace_join(&mut self, index: usize, run: u64, value: u64) -> (u64, u64) {
+        let previous = self.replace(index, self.join(run, value));
+        self.split(previous)
+    }
+
+    /// Sets the run length at the given index and returns the previous value.
+    pub fn replace_run(&mut self, index: usize, run: u64) -> u64 {
+        let bit_index = self.entry_bits() as usize * index + self.value_bits.get() as usize;
+        let run_bits = self.run_bits.get();
+        
+        let buf_index = bit_index / 8;
+        let bit_offset = (bit_index % 8) as u8;
+        let previous = read_buf(&self.buffer[buf_index..], run_bits, bit_offset);
+        write_buf(&mut self.buffer[buf_index..], run_bits, bit_offset, run & ((1 << run_bits) - 1));
+        previous
+    }
+
+    /// Sets the value at the given index.
+    pub fn replace_value(&mut self, index: usize, value: u64) -> u64 {
+        let bit_index = self.entry_bits() as usize * index;
+        let value_bits = self.value_bits.get();
+
+        let buf_index = bit_index / 8;
+        let bit_offset = (bit_index % 8) as u8;
+        let previous = read_buf(&self.buffer[buf_index..], value_bits, bit_offset);
+        write_buf(&mut self.buffer[buf_index..], value_bits, bit_offset, value & ((1 << value_bits) - 1));
+        previous
+    }
+
     /// Pushes a new entry onto the vec.
     pub fn push(&mut self, entry: u64) {
         self.resize_count(self.count + 1);
@@ -332,6 +374,99 @@ impl RunLengthBitVec {
             self.set_join(regular_index, set_run, value);
             sums.set(regular_index, previous_sum + set_run);
         }
+    }
+
+    /// Sets entries starting at the given **logical** index with the given entry and returns previous entries.
+    pub fn replace_logical(&mut self, sums: &mut BitVec, index: u64, entry: u64) -> Vec<u64> {
+        let (run, value) = self.split(entry);
+        self.replace_join_logical(sums, index, run, value).into_iter().map(|(run, value)| self.join(run, value)).collect()
+    }
+
+    /// Joins and sets entries starting at the given **logical** index with the given entry and returns previous entries.
+    pub fn replace_join_logical(&mut self, sums: &mut BitVec, index: u64, run: u64, value: u64) -> Vec<(u64, u64)> {
+        let mut previous = Vec::with_capacity(1);
+
+        let regular_index = BitVec::binary_search_sums(sums, index).insertion_index();
+        let sum = sums.get(regular_index);
+        let (mid_run, mid_value) = self.get_split(regular_index);
+
+        let mut set_run = run;
+        let right_remaining = sum - index;
+        if run < right_remaining {
+            // Our run is smaller than the index we're setting at, skip if no changes occur or else reinsert the remainder.
+            let right_run = right_remaining - run;
+
+            // Even though we may not actually change any values, we'll still need to say we did for any logic that depends on knowing the previous values. 
+            previous.push((run, mid_value));
+            
+            if mid_value == value {
+                // We dont actually need to change any values, we can exit early.
+                return previous;
+            }
+            else {
+                // Insert remaining part of replaced entry.
+                self.insert_join(regular_index + 1, right_run, mid_value);
+                sums.insert(regular_index + 1, sum);
+            }
+        }
+        else {
+            // Our run is larger than the index we're setting at, consume runs and decrement until we find a run larger than ours.
+            let mut right_remove_remaining = run - right_remaining;
+            let mut count = 0;
+            while right_remove_remaining > 0 {
+                let (discard_run, discard_value) = self.get_split(regular_index + 1 + count);
+                if discard_run > right_remove_remaining {
+                    if discard_value == value {
+                        // Next entry matches our set value so we can remove it and increase the size we're setting.
+                        count += 1;
+                        set_run += discard_run - right_remove_remaining;
+                    }
+                    else {
+                        // Insert remaining part of consumed entry.
+                        self.set_run(regular_index + 1 + count, discard_run - right_remove_remaining);
+                    }
+                    previous.push((discard_value, right_remove_remaining));
+                    break;
+                }
+                previous.push((discard_value, discard_run));
+                
+                right_remove_remaining -= discard_run;
+                count += 1;
+            }
+            // Remove everything with two buffer shifts.
+            if count != 0 {
+                self.remove_many(regular_index + 1, count);
+                sums.remove_many(regular_index + 1, count);
+            }
+        }
+
+        let previous_sum = sum - mid_run;
+        if mid_run > right_remaining {
+            // We're setting partway through an existing entry, merge with it if our values are equal or insert the remainder.
+            let left_run = mid_run - right_remaining;
+            if mid_value == value {
+                // Left value matches so we can merge its length into our newly set value.
+                self.set_run(regular_index, set_run + left_run);
+                sums.set(regular_index, previous_sum + set_run + left_run);
+            }
+            else {
+                // Set left side remainder length and insert our newly set entry. 
+                self.set_run(regular_index, left_run);
+                sums.set(regular_index, previous_sum + left_run);
+                previous.push((right_remaining, mid_value));
+
+                self.insert_join(regular_index + 1, set_run, value);
+                sums.insert(regular_index + 1, previous_sum + left_run + set_run);
+            }
+        }
+        else {
+            // We're setting directly on another entry so we can just replace it.
+            self.set_join(regular_index, set_run, value);
+            sums.set(regular_index, previous_sum + set_run);
+        }
+
+        debug_assert_eq!(previous.iter().map(|(run, _)| *run).sum::<u64>(), run);
+        previous
     }
 
     /// Resizes the number of entries.
@@ -635,6 +770,18 @@ impl BitVec {
     pub fn set(&mut self, index: usize, entry: u64) {
         let bit_index = self.bits.get() as usize * index;
         write_buf(&mut self.buffer[(bit_index / 8)..], self.bits.get(), (bit_index % 8) as u8, entry & ((1 << self.bits.get()) - 1));
+    }
+
+    /// Sets the entry at the given index and returns the previous value.
+    pub fn replace(&mut self, index: usize, entry: u64) -> u64 {
+        let entry_bits = self.bits.get();
+        let bit_index = entry_bits as usize * index;
+
+        let buf_index = bit_index / 8;
+        let bit_offset = (bit_index % 8) as u8;
+        let previous = read_buf(&self.buffer[buf_index..], self.bits.get(), bit_offset);
+        write_buf(&mut self.buffer[buf_index..], self.bits.get(), bit_offset, entry & ((1 << self.bits.get()) - 1));
+        previous
     }
 
     /// Pushes a new entry onto the vec.
