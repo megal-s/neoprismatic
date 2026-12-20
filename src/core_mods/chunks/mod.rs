@@ -1,12 +1,12 @@
-use std::{mem, num::NonZeroU8};
+use std::{fmt, iter::Map, mem, num::NonZeroU8, ops::{Deref, DerefMut}, vec};
 
-use bevy_app::{App as BevyApp, Update};
-use bevy_ecs::{schedule::{IntoScheduleConfigs, SystemCondition, common_conditions::{not, resource_exists}}, system::Res, world::World};
-use bevy_time::Time;
+use bevy_app::App as BevyApp;
+use bevy_ecs::{component::Component, schedule::{IntoScheduleConfigs, SystemCondition, common_conditions::{not, resource_exists}}, world::World};
 use glam::{IVec3, UVec3};
+use hashbrown::{HashMap, HashSet};
 use neoprismatic_proc_macro::{Deref, DerefMut};
 
-use crate::{backend::{ecs::{entity::SyncEntityCounterpartsSystem, extract::Extract, render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, ecs::ModLoadingCompleted, entry::HardcodedModEntry}, transform::ComputeAffineTransformOnChange}, bitvec::{BitVec, RunLengthBitVec}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::{CORE_CAMERA_DETAILS, Camera, MainCamera, UpdateAspectRatioOnSurfaceChange}, chunks::{block::{BlockEntry, render::{BlockQuadBindGroup, BlockRenderData, BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_block_models, read_mod_block_textures}}, level::{LevelEntityLookup, LevelId, LevelOwned, render::recreate_level_depth_textures, replicate_level_ids, replicate_level_owned}, position::{ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines, build::{ChunkMesh, ChunkMeshBuilder, replicate_chunk_meshing_components}, debug::{ChunkGridDisplay, ChunkGridDisplayEnabled, draw_chunk_grid_display, update_chunk_grid_display_positions}, draw_chunk_meshes, extract_finished_chunk_meshes, update_chunk_bind_groups}}, debug::{DebugMovementController, DebugRotationController}}, num_traits::One};
+use crate::{backend::{ecs::{entity::SyncEntityCounterpartsSystem, extract::Extract, render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, ecs::ModLoadingCompleted, entry::HardcodedModEntry}, transform::ComputeAffineTransformOnChange}, bitvec::{BitVec, RunLengthBitVec, RunLengthBitVecSplitIntoIter}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::{CORE_CAMERA_DETAILS, Camera, MainCamera, UpdateAspectRatioOnSurfaceChange}, chunks::{block::{BlockEntry, render::{BlockQuadBindGroup, BlockRenderData, BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_block_models, read_mod_block_textures}}, level::{LevelEntityLookup, LevelId, LevelOwned, render::recreate_level_depth_textures, replicate_level_ids, replicate_level_owned}, position::{BlockPosition, ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines, build::{ChunkMesh, ChunkMeshBuilder, replicate_chunk_meshing_components}, debug::{ChunkGridDisplay, ChunkGridDisplayEnabled, draw_chunk_grid_display, update_chunk_grid_display_positions}, draw_chunk_meshes, extract_finished_chunk_meshes, update_chunk_bind_groups}}, debug::{DebugMovementController, DebugRotationController}}, num_traits::One};
 
 pub mod block;
 pub mod level;
@@ -107,7 +107,6 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
     // Debug code, will remove later
     println!("Debug code loaded from crate::core_mods::chunks::on_load");
     // bevy_app.sub_app_mut(RenderAppLabel).init_resource::<ChunkGridDisplayEnabled>();
-    bevy_app.add_systems(Update, |time: Res<Time>| println!("{} FPS", 1000 / time.delta().as_millis()));
     bevy_app.add_systems(ModLoadingCompleted, |world: &mut World| {
         let level_id = LevelId::new();
 
@@ -141,7 +140,7 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
                 chunks: std::array::from_fn(|i| if i != 13 { None } else {
                     let mut c = ChunkContents::filled(BlockRenderData { block_model_index: None });
                     c.push_palette_entry(BlockRenderData { block_model_index: Some(0) });
-                    c.fill_blocks(ContainedBlockPosition::try_new(from).unwrap(), ContainedBlockPosition::try_new(to).unwrap(), BlockPaletteIndex(1));
+                    c.set_blocks(ContainedBlockPosition::try_new(from).unwrap(), ContainedBlockPosition::try_new(to).unwrap(), BlockPaletteIndex(1));
                     Some(c)
                 }), 
                 model_lookup: ml, 
@@ -177,14 +176,301 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
     Ok(())
 }
 
-/// 3D volume of blocks.
+#[derive(Component, Default, Debug)]
+pub struct ChunkGrid {
+    chunks: HashMap<ChunkPosition, Chunk>,
+    mutated_chunks: HashSet<ChunkPosition>,
+}
+
+impl ChunkGrid {
+    /// Inserts a [`Chunk`] at the given position and returns the previous chunk at this position.
+    pub fn insert_chunk(&mut self, position: ChunkPosition, chunk: Chunk) -> Option<Chunk> {
+        self.mutated_chunks.insert(position);
+        self.chunks.insert(position, chunk)
+    }
+
+    /// Removes the [`Chunk`] at the given position and returns it.
+    pub fn remove_chunk(&mut self, position: &ChunkPosition) -> Option<Chunk> {
+        if let Some(removed_chunk) = self.chunks.remove(position) {
+            self.mutated_chunks.insert(*position);
+            return Some(removed_chunk);
+        }
+        None
+    }
+
+    /// Returns the [`Chunk`] at the given position.
+    pub fn get_chunk(&self, position: &ChunkPosition) -> Option<&Chunk> {
+        self.chunks.get(position)
+    }
+
+    /// Returns mutable access to the [`Chunk`] at the given position.
+    pub fn get_chunk_mut(&mut self, position: ChunkPosition) -> Option<ChunkMut<'_>> {
+        Some(ChunkMut { 
+            mutated_chunks: &mut self.mutated_chunks, 
+            position, 
+            chunk: self.chunks.get_mut(&position)?, 
+        })
+    }
+
+    // TODO: 
+    /// Returns the block entry at the given position.
+    pub fn get_block(&self, block_position: BlockPosition) -> Result<&BlockEntry, ChunkAccessError> {
+        let chunk_position: ChunkPosition = block_position.into();
+        let Some(chunk) = self.chunks.get(&chunk_position) else {
+            return Err(ChunkAccessError::NotLoaded(chunk_position));
+        };
+        let palette_index = chunk.get_block(block_position.into());
+        match chunk.get_palette_entry(palette_index) {
+            Some(entry) => Ok(entry),
+            None => Err(ChunkAccessError::MissingPaletteEntry(block_position, palette_index)),
+        }
+    }
+
+    /// Sets the block at the given position.
+    pub fn set_block(&mut self, block_position: BlockPosition, entry: BlockEntry) -> Result<(), ChunkModificationError> {
+        let chunk_position: ChunkPosition = block_position.into();
+        let Some(chunk) = self.chunks.get_mut(&chunk_position) else {
+            return Err(ChunkModificationError::NotLoaded(chunk_position));
+        };
+        self.mutated_chunks.insert(chunk_position);
+
+        let palette_index = match chunk.get_or_push_palette_entry(entry) {
+            Ok((_, index)) => index,
+            Err(index) => index,
+        };
+        chunk.grow_max_palette_size_to_fit();
+        chunk.set_block(block_position.into(), palette_index);
+
+        Ok(())
+    }
+}
+
+/// Mutable access to a [`Chunk`].
+/// 
+/// This will mark the held chunk as changed if mutably dereferenced.
+#[derive(Debug)]
+pub struct ChunkMut<'a> {
+    mutated_chunks: &'a mut HashSet<ChunkPosition>,
+    position: ChunkPosition,
+
+    chunk: &'a mut Chunk,
+}
+
+#[derive(thiserror::Error, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChunkModificationError {
+    #[error("chunk at {0} not loaded")]
+    NotLoaded(ChunkPosition),
+}
+
+#[derive(thiserror::Error, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChunkAccessError {
+    #[error("chunk at {0} not loaded")]
+    NotLoaded(ChunkPosition),
+    #[error("chunk at {chunk_pos} returned missing palette index {1} for block {0}", chunk_pos = ChunkPosition::from(*.0))]
+    MissingPaletteEntry(BlockPosition, BlockPaletteIndex),
+}
+
+impl<'a> ChunkMut<'a> {
+    /// Returns the held [`Chunk`] reference.
+    /// 
+    /// Will mark chunk as mutated.
+    pub fn into_inner(self) -> &'a mut Chunk {
+        self.mutated_chunks.insert(self.position);
+        self.chunk
+    }
+}
+
+impl<'a> Deref for ChunkMut<'a> {
+    type Target = Chunk;
+
+    fn deref(&self) -> &Self::Target {
+        self.chunk
+    }
+}
+
+impl<'a> DerefMut for ChunkMut<'a> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.mutated_chunks.insert(self.position);
+        self.chunk
+    }
+}
+
+/// 3D volume of blocks that manages block states.
 #[derive(Debug)]
 pub struct Chunk {
     /// Contents of this chunk.
-    pub contents: ChunkContents<BlockEntry>,
+    contents: ChunkContents<BlockEntry>,
+}
+
+impl Chunk {
+    pub fn filled(block: BlockEntry) -> Self {
+        // Safe as we're filling the chunk entirely with this block and chunks always have LENGTH_CU blocks.
+        unsafe { block.add_state_ref(LENGTH_CU as u64) };
+
+        let contents = ChunkContents::filled(block);
+        Self {
+            contents,
+        }
+    }
+    
+    /// Returns a reference the contents of this chunk.
+    pub fn get_contents(&self) -> &ChunkContents<BlockEntry> {
+        &self.contents
+    }
+
+    /// Returns a mutable reference to the contents of this chunk.
+    /// 
+    /// # Safety
+    /// 
+    /// If setting/replacing any blocks with block states you must update their reference counts.
+    pub unsafe fn get_contents_mut(&mut self) -> &mut ChunkContents<BlockEntry> {
+        &mut self.contents
+    }
+
+    /// Returns the palette entry associated with the given block palette index, if any.
+    pub fn get_palette_entry(&self, index: BlockPaletteIndex) -> Option<&BlockEntry> {
+        self.contents.get_palette_entry(index)
+    }
+
+    /// Returns mutable access to the palette entry associated with the given block palette index, if any.
+    pub fn get_palette_entry_mut(&mut self, index: BlockPaletteIndex) -> Option<&mut BlockEntry> {
+        self.contents.get_palette_entry_mut(index)
+    }
+
+    /// Pushes a new entry into the palette and returns it's index.
+    /// 
+    /// If the returned index is greater than [`Chunk::get_max_palette_size`] you must call either 
+    /// [`Chunk::grow_max_palette_size_to_fit`] or [`Chunk::grow_max_palette_size`] with a value greater than the returned index.
+    pub fn push_palette_entry(&mut self, block: BlockEntry) -> BlockPaletteIndex {
+        self.contents.push_palette_entry(block)
+    }
+
+    // TODO: currently always inserts a new entry, either change to check if entries match, or remove and just use push_palette_entry
+    /// Gets the position of the given block in the palette or inserts a new entry.
+    /// 
+    /// Returns `Ok` with the index and given entry if a matching existing entry was found and `Err` with the inserted index otherwise.
+    /// 
+    /// If the returned index is greater than [`Chunk::get_max_palette_size`] you must call either 
+    /// [`Chunk::grow_max_palette_size_to_fit`] or [`Chunk::grow_max_palette_size`] with a value greater than the returned index.
+    pub fn get_or_push_palette_entry(&mut self, block: BlockEntry) -> Result<(BlockEntry, BlockPaletteIndex), BlockPaletteIndex> {
+        Err(self.push_palette_entry(block))
+    }
+
+    /// Maximum number of palette entries this can currently support.
+    pub fn get_max_palette_size(&self) -> usize {
+        self.contents.get_max_palette_size()
+    }
+
+    /// Will grow the number of bits used for palette entries to support at least the given number.
+    pub fn grow_max_palette_size(&mut self, size: usize) {
+        self.contents.grow_max_palette_size(size);
+    }
+
+    /// Will grow the number of bits used for palette entries to support at least the current number of palette entries held.
+    pub fn grow_max_palette_size_to_fit(&mut self) {
+        self.contents.grow_max_palette_size_to_fit();
+    }
+
+    /// Returns the [palette index](BlockPaletteIndex) of the block at `position`.
+    pub fn get_block(&self, position: ContainedBlockPosition) -> BlockPaletteIndex {
+        self.get_block_at(position.into())
+    }
+
+    /// Returns the [palette index](BlockPaletteIndex) of the block at `block index`.
+    pub fn get_block_at(&self, block_index: ChunkBlockIndex) -> BlockPaletteIndex {
+        self.contents.get_block_at(block_index)
+    }
+
+    /// Returns the [palette index strips](BlockPaletteIndexStrip) of the blocks between `from` and `to` (inclusive).
+    pub fn get_blocks(&self, from: ContainedBlockPosition, to: ContainedBlockPosition) -> Vec<BlockPaletteIndexStrip> {
+        self.contents.get_blocks(from, to)
+    }
+
+    /// Returns the [palette index strips](BlockPaletteIndexStrip) of all blocks.
+    pub fn get_blocks_all(&self) -> Vec<BlockPaletteIndexStrip> {
+        self.contents.get_blocks_all()
+    }
+
+    /// Sets the block at `position` to the given palette index.
+    /// 
+    /// Will fail if `palette_index` does not point to an entry within this chunk's block palette.
+    pub fn set_block(&mut self, position: ContainedBlockPosition, palette_index: BlockPaletteIndex) {
+        self.set_block_at(position.into(), palette_index);
+    }
+
+    /// Sets the block at `block_index` to the given palette index.
+    /// 
+    /// Will fail if `palette_index` does not point to an entry within this chunk's block palette.
+    pub fn set_block_at(&mut self, block_index: ChunkBlockIndex, palette_index: BlockPaletteIndex) {
+        let Some(set_entry) = self.contents.get_palette_entry(palette_index) else {
+            return;
+        };
+        // Safe as we're adding exactly one of this entry to this chunk.
+        unsafe { set_entry.add_state_ref(1) };
+
+        let replaced_index = self.contents.set_block_at(block_index, palette_index);
+        if let Some(replaced_entry) = self.contents.get_palette_entry(replaced_index) {
+            // Safe as we've removed exactly one of this entry from this chunk.
+            unsafe { replaced_entry.sub_state_ref(1) };
+        }
+    }
+
+    /// Sets the blocks between `from` and `to` (inclusive) to the given palette index.
+    /// 
+    /// Will fail if `palette_index` does not point to an entry within this chunk's block palette.
+    pub fn set_blocks(&mut self, from: ContainedBlockPosition, to: ContainedBlockPosition, palette_index: BlockPaletteIndex) {
+        let Some(set_entry) = self.contents.get_palette_entry(palette_index) else {
+            return;
+        };
+        // Safe as we're adding this this amount of blocks to the chunk.
+        unsafe { set_entry.add_state_ref((to.get() - from.get() + 1).element_product() as u64) };
+        self.contents.set_blocks(from, to, palette_index)
+            .filter_map(|strip| Some((strip.strip_length, self.contents.get_palette_entry(strip.palette_index)?)))
+            .for_each(|(count, entry)| {
+                // Safe as we've just removed `count` instances of this entry from the chunk.
+                unsafe { entry.sub_state_ref(count) };
+            });
+    }
+
+    /// Sets all blocks to the given palette index.
+    /// 
+    /// Will fail if `palette_index` does not point to an entry within this chunk's block palette.
+    pub fn set_blocks_all(&mut self, palette_index: BlockPaletteIndex) {
+        let Some(set_entry) = self.contents.get_palette_entry(palette_index) else {
+            return;
+        };
+        // Safe as we're setting all blocks in the chunk.
+        unsafe { set_entry.add_state_ref(LENGTH_CU as u64) };
+        self.contents.set_blocks_all(palette_index)
+            .filter_map(|strip| Some((strip.strip_length, self.contents.get_palette_entry(strip.palette_index)?)))
+            .for_each(|(count, entry)| {
+                // Safe as we've just removed `count` instances of this entry from the chunk.
+                unsafe { entry.sub_state_ref(count) };
+            });
+    }
+}
+
+impl Drop for Chunk {
+    fn drop(&mut self) {
+        // We need to sub the number of uses of each block from their state's reference count.
+        let mut palette_entry_counts = vec![0; self.contents.palette.len()];
+        self.contents.volume.iter_split().for_each(|(run_length, palette_index)| {
+            if palette_index as usize >= palette_entry_counts.len() {
+                return;
+            }
+            palette_entry_counts[palette_index as usize] += run_length;
+        });
+        palette_entry_counts.into_iter().enumerate().for_each(|(palette_index, count)| {
+            let palette_entry = &self.contents.palette[palette_index];
+            // Safe as we're removing the exact number of entries that were in this chunk.
+            unsafe { palette_entry.sub_state_ref(count) };
+        });
+    }
 }
 
 /// Defines the contents of a chunk.
+/// 
+/// If using specifically <code>ChunkContents<[BlockEntry]></code>, consider instead using [`Chunk`] as it will update block state reference counts.
 #[derive(Clone, Debug)]
 pub struct ChunkContents<T> {
     /// Palette of blocks used within the chunk.
@@ -211,6 +497,20 @@ impl<T> ChunkContents<T> {
             volume_sums,
         }
     }
+
+    /// Returns a [`ChunkContents`] with the same [`volume`](Self::volume) and [`volume_sums`](Self::volume_sums) but with a mapped [`palette`](Self::palette).
+    pub fn mapped<U, F: FnMut(&T) -> U>(&self, f: F) -> ChunkContents<U> {
+        ChunkContents { 
+            palette: self.palette.iter().map(f).collect(), 
+            volume: self.volume.clone(), 
+            volume_sums: self.volume_sums.clone(), 
+        }
+    }
+
+    /// Returns a reference to the palette.
+    pub fn get_palette(&self) -> &Vec<T> {
+        &self.palette
+    }
     
     /// Returns a reference to the held block volume.
     pub fn get_volume(&self) -> &RunLengthBitVec {
@@ -220,6 +520,11 @@ impl<T> ChunkContents<T> {
     /// Returns a reference to the held block volume's summed run lengths.
     pub fn get_volume_sums(&self) -> &BitVec {
         &self.volume_sums
+    }
+
+    /// Returns a mutable reference to the palette.
+    pub fn get_palette_mut(&mut self) -> &mut Vec<T> {
+        &mut self.palette
     }
 
     /// Returns a mutable reference to the held block volume.
@@ -263,6 +568,11 @@ impl<T> ChunkContents<T> {
         self.palette.get(index.0)
     }
 
+    /// Returns mutable access to the palette entry associated with the given block palette index, if any.
+    pub fn get_palette_entry_mut(&mut self, index: BlockPaletteIndex) -> Option<&mut T> {
+        self.palette.get_mut(index.0)
+    }
+
     /// Returns the [palette index](BlockPaletteIndex) of the block at `position`.
     pub fn get_block(&self, position: ContainedBlockPosition) -> BlockPaletteIndex {
         self.get_block_at(ChunkBlockIndex::from(position))
@@ -284,21 +594,21 @@ impl<T> ChunkContents<T> {
         let mut strips = Vec::new();
         for y in from.y..=to.y {
             for z in from.z..=to.z {
-                let chunk_block_index = ChunkBlockIndex::from(UVec3::new(from.x, y, z)).get();
-                let (regular_index, remaining_run) = self.volume.get_remaining_with_index_logical(&self.volume_sums, chunk_block_index);
+                let chunk_block_index = ChunkBlockIndex::from(UVec3::new(from.x, y, z));
+                let (regular_index, remaining_run) = self.volume.get_remaining_with_index_logical(&self.volume_sums, chunk_block_index.get());
                 
                 // Get first strip.
                 let strip_length = remaining_run.min(len as u64);
                 strips.push(BlockPaletteIndexStrip { 
                     palette_index: (self.volume.get_value(regular_index) as usize).into(), 
-                    strip_index: chunk_block_index,
                     strip_length, 
+                    strip_index: Some(chunk_block_index),
                 });
 
                 // If we have any length remaining get adjacent strips.
                 let mut remaining_len = len as u64 - strip_length;
                 let mut regular_index = regular_index;
-                let mut strip_index = chunk_block_index + remaining_run;
+                let mut strip_index = chunk_block_index.get() + remaining_run;
                 while remaining_len > 0 {
                     regular_index += 1;
 
@@ -306,8 +616,9 @@ impl<T> ChunkContents<T> {
                     let strip_length = run_length.min(remaining_len);
                     strips.push(BlockPaletteIndexStrip {
                         palette_index: (palette_index as usize).into(),
-                        strip_index,
                         strip_length,
+                        // Safe as long as self::volume has a total length of LENGTH_CU, which it always should.
+                        strip_index: Some(unsafe { ChunkBlockIndex::new(strip_index) }),
                     });
 
                     remaining_len -= strip_length;
@@ -318,6 +629,7 @@ impl<T> ChunkContents<T> {
         strips
     }
 
+    // TODO: consider replacing output with BlockPaletteIndexStripIter
     /// Returns the [palette index strips](BlockPaletteIndexStrip) of all blocks.
     pub fn get_blocks_all(&self) -> Vec<BlockPaletteIndexStrip> {
         let mut strips = Vec::with_capacity(self.volume.count());
@@ -326,17 +638,37 @@ impl<T> ChunkContents<T> {
             let (run_length, palette_index) = self.volume.get_split(i);
             strips.push(BlockPaletteIndexStrip {
                 palette_index: (palette_index as usize).into(),
-                strip_index: run_length,
-                strip_length: sum,
+                strip_length: run_length,
+                // Safe as long as self::volume has a total length of LENGTH_CU, which it always should.
+                strip_index: Some(unsafe { ChunkBlockIndex::new(sum) }),
             });
             sum += run_length;
         }
         strips
     }
 
-    /// Pushes a new entry into the palette.
-    pub fn push_palette_entry(&mut self, value: T) {
+    /// Pushes a new entry into the palette and returns it's index.
+    /// 
+    /// If the returned index is greater than [`ChunkContents::get_max_palette_size`] you must call either 
+    /// [`ChunkContents::grow_max_palette_size_to_fit`] or [`ChunkContents::grow_max_palette_size`] with a value greater than the returned index.
+    pub fn push_palette_entry(&mut self, value: T) -> BlockPaletteIndex {
         self.palette.push(value);
+        BlockPaletteIndex(self.palette.len() - 1)
+    }
+
+    /// Gets the position of the given block in the palette or inserts a new entry.
+    /// 
+    /// Returns `Ok` with the index and given entry if a matching existing entry was found and `Err` with the inserted index otherwise.
+    /// 
+    /// If the returned index is greater than [`ChunkContents::get_max_palette_size`] you must call either 
+    /// [`ChunkContents::grow_max_palette_size_to_fit`] or [`ChunkContents::grow_max_palette_size`] with a value greater than the returned index.
+    pub fn get_or_push_palette_entry(&mut self, value: T) -> Result<(T, BlockPaletteIndex), BlockPaletteIndex> 
+    where T: PartialEq, {
+        if let Some(index) = self.palette.iter().position(|other| *other == value) {
+            return Ok((value, BlockPaletteIndex(index)));
+        }
+        self.palette.push(value);
+        Err(BlockPaletteIndex(self.palette.len() - 1))
     }
 
     /// Sets the value of the palette entry at the given block palette index, if not out of bounds.
@@ -349,39 +681,86 @@ impl<T> ChunkContents<T> {
         }
     }
 
+    /// Maximum number of palette entries this can currently support.
+    pub fn get_max_palette_size(&self) -> usize {
+        1 << self.volume.entry_bits()
+    }
+
+    /// Will grow the number of bits used for palette entries to support at least the given number.
+    pub fn grow_max_palette_size(&mut self, size: usize) {
+        if size > 0
+        && let Some(bits) = NonZeroU8::new((size - 1).bit_width() as u8) 
+        && bits.get() > self.volume.entry_bits() {
+            self.volume.resize_value_bits(bits);
+        }
+    }
+
+    /// Will grow the number of bits used for palette entries to support at least the current number of palette entries held.
+    pub fn grow_max_palette_size_to_fit(&mut self) {
+        self.grow_max_palette_size(self.palette.len());
+    }
+
+    // TODO: this needs to return the palette index of the entry that was here previously
     /// Sets the block at `position` to the given palette index.
-    pub fn set_block(&mut self, position: ContainedBlockPosition, palette_index: BlockPaletteIndex) {
-        self.set_block_at(ChunkBlockIndex::from(position), palette_index);
+    /// 
+    /// Returns the block previously at `position`.
+    pub fn set_block(&mut self, position: ContainedBlockPosition, palette_index: BlockPaletteIndex) -> BlockPaletteIndex {
+        self.set_block_at(ChunkBlockIndex::from(position), palette_index)
     }
 
+    // TODO: this needs to return the palette index of the entry that was here previously
     /// Sets the block at `block_index` to the given palette index.
-    pub fn set_block_at(&mut self, block_index: ChunkBlockIndex, palette_index: BlockPaletteIndex) {
-        self.volume.set_join_logical(&mut self.volume_sums, block_index.get(), 1, palette_index.0 as u64);    
+    /// 
+    /// Returns the block previously at `position`.
+    pub fn set_block_at(&mut self, block_index: ChunkBlockIndex, palette_index: BlockPaletteIndex) -> BlockPaletteIndex {
+        let replaced = self.volume.replace_join_logical(&mut self.volume_sums, block_index.get(), 1, palette_index.0 as u64);
+        debug_assert!(replaced.len() == 1);
+        BlockPaletteIndex(replaced[0].1 as usize)
     }
 
+    // TODO: this needs to return the palette indexes of the entries that were here previously
     /// Sets the blocks between `from` and `to` (inclusive) to the given palette index.
-    pub fn fill_blocks(&mut self, from: ContainedBlockPosition, mut to: ContainedBlockPosition, palette_index: BlockPaletteIndex) {
+    /// 
+    /// Returns all blocks previously within the given range.
+    pub fn set_blocks(&mut self, from: ContainedBlockPosition, mut to: ContainedBlockPosition, palette_index: BlockPaletteIndex) -> BlockPaletteIndexStripIter {
         let len = Self::flatten_area(from, &mut to);
         if len == LENGTH_CU as u32 {
             // We're replacing the entire chunk, we should instead be calling `fill_blocks_all`.
-            self.fill_blocks_all(palette_index);
-            return;
+            return self.set_blocks_all(palette_index);
         }
 
+        let mut previous_entries = Vec::new();
         for y in from.y..=to.y {
             for z in from.z..=to.z {
                 let chunk_block_index = ChunkBlockIndex::from(UVec3::new(from.x, y, z)).get();
-                self.volume.set_join_logical(&mut self.volume_sums, chunk_block_index, len as u64, palette_index.0 as u64);
+                previous_entries.extend(self.volume.replace_join_logical(&mut self.volume_sums, chunk_block_index, len as u64, palette_index.0 as u64));
             }
         }
+        BlockPaletteIndexStripIter::Partial(previous_entries.into_iter().map(|(run, index)| {
+            BlockPaletteIndexStrip {
+                palette_index: BlockPaletteIndex(index as usize),
+                strip_length: run,
+                strip_index: None,
+            }
+        }))
     }
 
     /// Sets all blocks to the given palette index.
-    pub fn fill_blocks_all(&mut self, palette_index: BlockPaletteIndex) {
-        self.volume = RunLengthBitVec::new_sized(LENGTH_CU_BITS, self.volume.value_bits(), 1);
+    /// 
+    /// Returns all blocks previously in the chunk.
+    pub fn set_blocks_all(&mut self, palette_index: BlockPaletteIndex) -> BlockPaletteIndexStripIter {
+        let volume_value_bits = self.volume.value_bits();
+        let old_volume = mem::replace(&mut self.volume, RunLengthBitVec::new_sized(LENGTH_CU_BITS, volume_value_bits, 1));
         self.volume.set_join(0, LENGTH_CU as u64, palette_index.0 as u64);
         self.volume_sums = BitVec::new_sized(LENGTH_CU_BITS, 1);
         self.volume_sums.set(0, LENGTH_CU as u64);
+        BlockPaletteIndexStripIter::Full(old_volume.into_iter_split().map(|(run, index)| {
+            BlockPaletteIndexStrip {
+                palette_index: BlockPaletteIndex(index as usize),
+                strip_length: run,
+                strip_index: None,
+            }
+        }))
     }
 
     /// Flattens an area down to a 1D length so that we may take advantage of the fact our data is run length encoded.
@@ -429,13 +808,39 @@ impl From<BlockPaletteIndex> for usize {
     }
 }
 
+impl fmt::Display for BlockPaletteIndex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// Strip of [`BlockPaletteIndex`]'s directly next to eachother.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub struct BlockPaletteIndexStrip {
     /// The palette index this strip is comprised of.
     pub palette_index: BlockPaletteIndex,
-    /// The index at which this strip starts.
-    pub strip_index: u64,
     /// The length of this strip.
     pub strip_length: u64,
+    /// The index at which this strip starts.
+    pub strip_index: Option<ChunkBlockIndex>,
+}
+
+type SplitToStrip = fn((u64, u64)) -> BlockPaletteIndexStrip;
+
+/// Iterator over a set of [`BlockPaletteIndexStrip`]s.
+#[derive(Clone, Debug)]
+pub enum BlockPaletteIndexStripIter {
+    Full(Map<RunLengthBitVecSplitIntoIter, SplitToStrip>),
+    Partial(Map<vec::IntoIter<(u64, u64)>, SplitToStrip>),
+}
+
+impl Iterator for BlockPaletteIndexStripIter {
+    type Item = BlockPaletteIndexStrip;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            BlockPaletteIndexStripIter::Full(map) => map.next(),
+            BlockPaletteIndexStripIter::Partial(map) => map.next(),
+        }
+    }
 }

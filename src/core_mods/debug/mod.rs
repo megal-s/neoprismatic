@@ -31,6 +31,17 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
             move_debug_movement_controller
         ).chain());
     
+    // bevy_app.add_systems(Update, |time: Res<Time>, mut index: bevy_ecs::system::Local<usize>, mut frames: bevy_ecs::system::Local<Vec<u128>>| { 
+    //     if frames.is_empty() {
+    //         frames.resize(1000, 0);
+    //     }
+
+    //     let micros = time.delta().as_micros();
+    //     frames[*index] = micros; 
+    //     *index = (*index + 1) % 1000;
+    //     println!("{} FPS", if let Some(fps) = 1_000_000_000_u128.checked_div(frames.iter().sum::<u128>()) { fps.to_string() } else { "inf".to_string() }); 
+    // });
+
     Ok(())
 }
 
@@ -96,7 +107,7 @@ pub fn rotate_debug_rotation_controller(
     transforms: Populated<(&mut Transform, &DebugRotationController)>,
     cursor_input: Res<CursorInput>,
 ) {
-    let cursor_delta = cursor_input.get_normalized_delta();
+    let cursor_delta = cursor_input.get_physical_delta();
     if cursor_delta.abs_diff_eq(DVec2::ZERO, f64::EPSILON) {
         return;
     }
