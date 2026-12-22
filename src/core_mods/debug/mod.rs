@@ -68,7 +68,7 @@ pub struct DebugRotationController {
 impl Default for DebugRotationController {
     fn default() -> Self {
         Self { 
-            sensitivity_multiplier: 3., 
+            sensitivity_multiplier: 1., 
         }
     }
 }
@@ -115,7 +115,7 @@ pub fn rotate_debug_rotation_controller(
     transforms.into_iter().for_each(|(mut transform, debug_rotation_controller)| {
         const PITCH_MAX: f32 = FRAC_PI_2 - 0.01;
         
-        let scaled_cursor_delta = cursor_delta.as_vec2() * -debug_rotation_controller.sensitivity_multiplier;
+        let scaled_cursor_delta = cursor_delta.as_vec2() * (-debug_rotation_controller.sensitivity_multiplier * 0.005);
 
         let (yaw, pitch, roll) = transform.rotation.to_euler(EulerRot::YXZ);
         transform.rotation = Quat::from_euler(
