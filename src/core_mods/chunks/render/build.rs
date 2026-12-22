@@ -660,22 +660,24 @@ impl ChunkMesh {
                         continue;
                     };
 
-                    if x > 0 && x < PADDED_LENGTH - 1
-                    && y > 0 && y < PADDED_LENGTH - 1
-                    && z > 0 && z < PADDED_LENGTH - 1
-                    && let Some(model_index) = block_data.block_model_index
+                    if let Some(model_index) = block_data.block_model_index
                     && let Some(model) = context.model_lookup.entries.get(model_index as usize) {
-                        // Add flag to indicate what faces we should render for this block.
-                        let xz = (x - 1) + (z - 1) * LENGTH;
-                        let zx = (z - 1) + (x - 1) * LENGTH;
-                        let mut last = 0;
-                        for i in 0..7 {
-                            let end_index = if i != 6 { model.face_end_indices[i] } else { model.parts.len() as u16 };
-                            if end_index <= last {
-                                continue;
+                        if x > 0 && x < PADDED_LENGTH - 1
+                        && y > 0 && y < PADDED_LENGTH - 1
+                        && z > 0 && z < PADDED_LENGTH - 1 {
+                            // Add flag to indicate what faces we should render for this block.
+                            let xz = (x - 1) + (z - 1) * LENGTH;
+                            let zx = (z - 1) + (x - 1) * LENGTH;
+                            let mut last = 0;
+                            for i in 0..7 {
+                                let end_index = if i != 6 { model.face_end_indices[i] } else { model.parts.len() as u16 };
+                                if end_index <= last {
+                                    continue;
+                                }
+                                render_masks[if i == 2 || i == 3 { zx } else { xz } + i * LENGTH_SQ] |= 1 << (y - 1);
+                                last = end_index;
                             }
-                            render_masks[if i == 2 || i == 3 { zx } else { xz } + i * LENGTH_SQ] |= 1 << (y - 1);
-                            last = end_index;
+    
                         }
 
                         cull_masks.cull_many(IAxisFlags::all(), USizeVec3::new(x, y, z));

@@ -6,7 +6,7 @@ use glam::{IVec3, UVec3};
 use hashbrown::{HashMap, HashSet};
 use neoprismatic_proc_macro::{Deref, DerefMut};
 
-use crate::{backend::{ecs::{entity::SyncEntityCounterpartsSystem, extract::Extract, render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, ecs::ModLoadingCompleted, entry::HardcodedModEntry}, transform::ComputeAffineTransformOnChange}, bitvec::{BitVec, RunLengthBitVec, RunLengthBitVecSplitIntoIter}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::{CORE_CAMERA_DETAILS, Camera, MainCamera, UpdateAspectRatioOnSurfaceChange}, chunks::{block::{BlockEntry, render::{BlockQuadBindGroup, BlockRenderData, BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_block_models, read_mod_block_textures}}, level::{LevelEntityLookup, LevelId, LevelOwned, render::recreate_level_depth_textures, replicate_level_ids, replicate_level_owned}, position::{BlockPosition, ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines, build::{ChunkMesh, ChunkMeshBuilder, replicate_chunk_meshing_components}, debug::{ChunkGridDisplay, ChunkGridDisplayEnabled, draw_chunk_grid_display, update_chunk_grid_display_positions}, draw_chunk_meshes, extract_finished_chunk_meshes, update_chunk_bind_groups}}, debug::{DebugMovementController, DebugRotationController}}, num_traits::One};
+use crate::{backend::{ecs::{entity::SyncEntityCounterpartsSystem, extract::Extract, render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, ecs::ModLoadingCompleted, entry::HardcodedModEntry}, transform::ComputeAffineTransformOnChange}, bitvec::{BitVec, RunLengthBitVec, RunLengthBitVecSplitIntoIter}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::{CORE_CAMERA_DETAILS, Camera, MainCamera, UpdateAspectRatioOnSurfaceChange}, chunks::{block::{BlockBase, BlockBaseEntity, BlockEntry, BlockModelTarget, render::{BlockModelLookup, BlockQuadBindGroup, BlockRenderData, BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_block_models, read_mod_block_textures}}, level::{LevelEntityLookup, LevelId, LevelOwned, render::recreate_level_depth_textures, replicate_level_ids, replicate_level_owned}, position::{BlockPosition, ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines, build::{ChunkMesh, ChunkMeshBuilder, ChunkMeshingContext, replicate_chunk_meshing_components}, debug::{ChunkGridDisplay, ChunkGridDisplayEnabled, draw_chunk_grid_display, update_chunk_grid_display_positions}, draw_chunk_meshes, extract_finished_chunk_meshes, update_chunk_bind_groups}}, debug::{DebugMovementController, DebugRotationController}}, num_traits::One};
 
 pub mod block;
 pub mod level;
@@ -127,55 +127,83 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
                 UpdateAspectRatioOnSurfaceChange::new_main_surface(),
                 ComputeAffineTransformOnChange,
             ));
+        
+        let generic_base_entity = world.spawn((
+            BlockBase,
+            BlockModelTarget(BlockModelLookup::GENERIC_PATH.into()),
+        )).id();
+        let air_base_entity = world.spawn((
+            BlockBase,
+        )).id();
+
+        let mut chunk_grid = ChunkGrid::default();
+        
+        const SIZE: i32 = 4;
+        for x in -SIZE..SIZE {
+            for y in -(SIZE * 2)..=0 {
+                for z in -SIZE..SIZE {
+                    let entry = match x == -SIZE || x == SIZE - 1 || y == -SIZE * 2 || y == 0 || z == -SIZE || z == SIZE - 1 {
+                        true => BlockEntry::new_with_base(BlockBaseEntity(air_base_entity)),
+                        false => BlockEntry::new_with_base(BlockBaseEntity(generic_base_entity)),
+                    };
+
+                    chunk_grid.insert_chunk(IVec3::new(x, y, z).into(), Chunk::filled(entry));
+                }
+            }
+        }
 
         let mut builder = ChunkMeshBuilder::default();
-        
-        let ml = world.resource::<SharedBlockModelLookup>().clone();
-        let ql = world.resource::<SharedBlockQuadStore>().clone();
-        
-        let mut set_filled = |pos: IVec3, from: UVec3, to: UVec3| {
-            let ml = ml.clone();
-            let ql = ql.clone();
-            builder.insert(ChunkPosition(pos), async move { ChunkMesh::build(render::build::ChunkMeshingContext { 
-                chunks: std::array::from_fn(|i| if i != 13 { None } else {
-                    let mut c = ChunkContents::filled(BlockRenderData { block_model_index: None });
-                    c.push_palette_entry(BlockRenderData { block_model_index: Some(0) });
-                    c.set_blocks(ContainedBlockPosition::try_new(from).unwrap(), ContainedBlockPosition::try_new(to).unwrap(), BlockPaletteIndex(1));
-                    Some(c)
-                }), 
-                model_lookup: ml, 
-                quad_lookup: ql, 
-            }) });
-        };
-
-        // for x in -200..0 {
-        //     for z in -200..0 {
-        //         set_filled(IVec3::new(x, 0, z), UVec3::ZERO, UVec3::splat(31));
-        //         set_filled(IVec3::new(x, -1, z), UVec3::ZERO, UVec3::splat(31));
-        //         set_filled(IVec3::new(x, -2, z), UVec3::ZERO, UVec3::splat(31));
-        //     }
-        // }
-
-        set_filled(IVec3::ZERO, UVec3::ZERO, UVec3::splat(31));
-        
-        set_filled(IVec3::new(2, 0, 0), UVec3::ZERO, UVec3::new(15, 31, 31));
-        set_filled(IVec3::new(0, 2, 0), UVec3::ZERO, UVec3::new(31, 15, 31));
-        set_filled(IVec3::new(0, 0, 2), UVec3::ZERO, UVec3::new(31, 31, 15));
-
-        set_filled(IVec3::new(2, 2, 0), UVec3::ZERO, UVec3::new(15, 15, 31));
-        set_filled(IVec3::new(2, 0, 2), UVec3::ZERO, UVec3::new(15, 31, 15));
-        set_filled(IVec3::new(0, 2, 2), UVec3::ZERO, UVec3::new(31, 15, 15));
-        set_filled(IVec3::new(2, 2, 2), UVec3::ZERO, UVec3::new(15, 15, 15));
+        {
+            let model_lookup = world.resource::<SharedBlockModelLookup>().clone();
+            let quad_store = world.resource::<SharedBlockQuadStore>().clone();
+            
+            let mut query = world.query::<&BlockModelTarget>();
+            let chunk_render_data = chunk_grid.chunks.iter().map(|(pos, chunk)| {
+                (
+                    pos,
+                    chunk.get_contents().mapped(|entry| {
+                        BlockRenderData {
+                            block_model_index: query.get(world, entry.base_entity.0).ok().and_then(|t| model_lookup.alias.get(&t.0)).map(|i| *i as u32),
+                        }
+                    }),
+                )
+            }).collect::<HashMap<_, _>>();
+    
+            for position in chunk_grid.chunks.keys() {
+                let mut chunks = [const { None }; _];
+                for x in 0..3 {
+                    for y in 0..3 {
+                        for z in 0..3 {
+                            chunks[x + y * 3 + z * 9] = chunk_render_data.get(&(*position + IVec3::new(x as i32 - 1, y as i32 - 1, z as i32 - 1))).cloned();
+                        }
+                    }
+                }
+    
+                let ml = model_lookup.clone();
+                let qs = quad_store.clone();
+                builder.insert(*position, async move { ChunkMesh::build(ChunkMeshingContext {
+                    chunks,
+                    model_lookup: ml,
+                    quad_store: qs,
+                }) });
+            }
+        }
 
         world
             .spawn((
                 level_id,
+                chunk_grid,
                 builder,
             ));
     });
     Ok(())
 }
 
+/// Grid of [`Chunk`]s. 
+/// 
+/// Its recommended you pair this with [`ChunkMeshBuilder`] to actually create chunk meshes.
+/// 
+/// Should be placed on an entity with a [`LevelId`] component.
 #[derive(Component, Default, Debug)]
 pub struct ChunkGrid {
     chunks: HashMap<ChunkPosition, Chunk>,
