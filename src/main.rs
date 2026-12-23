@@ -1,6 +1,7 @@
 pub mod backend;
 pub mod core_mods;
 
+pub mod physics;
 pub mod axis;
 pub mod bitvec;
 pub mod eq_float;

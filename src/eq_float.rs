@@ -5,6 +5,8 @@ use std::hash::{Hash, Hasher};
 use glam::{DVec2, DVec3, DVec4, Vec2, Vec3, Vec3A, Vec4};
 use neoprismatic_proc_macro::{Deref, DerefMut};
 
+use crate::physics::aabb::AABB;
+
 /// Floating point type that implements `Eq` and `Hash` by treating all NaN values as equal.
 #[repr(transparent)]
 #[derive(Clone, Default, Debug, Deref, DerefMut)]
@@ -72,3 +74,5 @@ impl_wrapper!(Vec4, x, y, z, w);
 impl_wrapper!(DVec2, x, y);
 impl_wrapper!(DVec3, x, y, z);
 impl_wrapper!(DVec4, x, y, z, w);
+
+impl_wrapper!(AABB, min, max);
