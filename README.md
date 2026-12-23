@@ -61,6 +61,11 @@ All entries within this file must be valid mods found within the mods folder (al
 > mod_version = "1.0.0"
 >
 > [[mods]]
+> mod_id = "prismatic_npc"
+> source_id = "dev.megal"
+> mod_version = "1.0.0"
+>
+> [[mods]]
 > mod_id = "prismatic_player"
 > source_id = "dev.megal"
 > mod_version = "1.0.0"

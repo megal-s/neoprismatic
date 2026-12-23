@@ -14,13 +14,10 @@ pub const CORE_PLAYER_DETAILS: HardcodedModEntry = HardcodedModEntry {
     description: Some("Adds playable characters to the game."),
     icon: ICON,
     dependencies: &[
+        // Required for the basis of player logic.
+        CORE_BLOCK_DETAILS.as_hardcoded_dependency(true),
         // Default players will spawn with a camera attached if present.
         CORE_CAMERA_DETAILS.as_hardcoded_dependency(false),
-        // TODO: both of these are needed for block interactions & collision, move these into their own mods in future.
-        // Required for block interactions/collision.
-        CORE_BLOCK_DETAILS.as_hardcoded_dependency(true),
-        // Required for block interactions/collision.
-        CORE_CHUNK_DETAILS.as_hardcoded_dependency(true),
     ],
     location: MOD_ID_PLAYER,
 };
