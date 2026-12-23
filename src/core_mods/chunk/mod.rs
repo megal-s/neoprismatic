@@ -6,29 +6,33 @@ use glam::{IVec3, UVec3};
 use hashbrown::{HashMap, HashSet};
 use neoprismatic_proc_macro::{Deref, DerefMut};
 
-use crate::{backend::{ecs::{entity::SyncEntityCounterpartsSystem, extract::Extract, render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, ecs::ModLoadingCompleted, entry::HardcodedModEntry}, transform::ComputeAffineTransformOnChange}, bitvec::{BitVec, RunLengthBitVec, RunLengthBitVecSplitIntoIter}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNKS, SOURCE, camera::{CORE_CAMERA_DETAILS, Camera, MainCamera, UpdateAspectRatioOnSurfaceChange}, chunks::{block::{BlockBase, BlockBaseEntity, BlockEntry, BlockModelTarget, render::{BlockModelLookup, BlockQuadBindGroup, BlockRenderData, BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_block_models, read_mod_block_textures}}, level::{LevelEntityLookup, LevelId, LevelOwned, render::recreate_level_depth_textures, replicate_level_ids, replicate_level_owned}, position::{BlockPosition, ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines, build::{ChunkMesh, ChunkMeshBuilder, ChunkMeshingContext, replicate_chunk_meshing_components}, debug::{ChunkGridDisplay, ChunkGridDisplayEnabled, draw_chunk_grid_display, update_chunk_grid_display_positions}, draw_chunk_meshes, extract_finished_chunk_meshes, update_chunk_bind_groups}}, debug::{DebugMovementController, DebugRotationController}}, num_traits::One};
+use crate::{backend::{ecs::{entity::SyncEntityCounterpartsSystem, extract::Extract, render::{InitializeAssets, MainSurfaceConfiguration, ReloadAssets, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, ecs::ModLoadingCompleted, entry::HardcodedModEntry}, transform::ComputeAffineTransformOnChange}, bitvec::{BitVec, RunLengthBitVec, RunLengthBitVecSplitIntoIter}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_CHUNK, SOURCE, block::{BlockBase, BlockBaseEntity, BlockEntry, BlockModelTarget, CORE_BLOCK_DETAILS, render::{BlockModelLookup, BlockRenderData, BlockTextureBindGroup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore}}, camera::{CORE_CAMERA_DETAILS, Camera, MainCamera, UpdateAspectRatioOnSurfaceChange}, chunk::{position::{BlockPosition, ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkIndexBuffer, ChunkRenderPipelines, build::{ChunkMesh, ChunkMeshBuilder, ChunkMeshingContext, replicate_chunk_meshing_components}, debug::{ChunkGridDisplay, ChunkGridDisplayEnabled, draw_chunk_grid_display, update_chunk_grid_display_positions}, draw_chunk_meshes, extract_finished_chunk_meshes, update_chunk_bind_groups}}, debug::{DebugMovementController, DebugRotationController}, level::{CORE_LEVEL_DETAILS, LevelId, LevelOwned}}, num_traits::One};
 
-pub mod block;
-pub mod level;
 pub mod position;
 pub mod render;
 
-pub const CORE_CHUNKS_DETAILS: HardcodedModEntry = HardcodedModEntry {
-    mod_id: IdStr::try_new_const(MOD_ID_CHUNKS).unwrap(),
+pub const CORE_CHUNK_DETAILS: HardcodedModEntry = HardcodedModEntry {
+    mod_id: IdStr::try_new_const(MOD_ID_CHUNK).unwrap(),
     source_id: SOURCE,
     mod_version: SemVer::V1,
     api_version: CURRENT_API_VER,
     license: LICENSE,
-    name: "Prismatic Core: Chunks",
+    name: "Prismatic Core: Chunk",
     author: AUTHORS,
     credit: CREDIT,
-    description: Some("Adds chunk & block functionality to the game."),
+    description: Some("Adds chunk functionality to the game."),
     icon: ICON,
     dependencies: &[
+        // Required because well, we need blocks for our chunks.
+        CORE_BLOCK_DETAILS.as_hardcoded_dependency(true),
+        // TODO: in future make this optional.
         // Required to render chunks.
         CORE_CAMERA_DETAILS.as_hardcoded_dependency(true),
+        // TODO: in future make this optional.
+        // Required to allow multiple chunk grids/sets of chunk draw data to exist in the world.
+        CORE_LEVEL_DETAILS.as_hardcoded_dependency(true),
     ],
-    location: MOD_ID_CHUNKS,
+    location: MOD_ID_CHUNK,
 };
 
 /// Length of a chunk / 1D size.
@@ -46,28 +50,12 @@ pub const PADDED_LENGTH: usize = LENGTH + 2;
 pub const PADDED_LENGTH_SQ: usize = PADDED_LENGTH * PADDED_LENGTH;
 
 pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app: &mut BevyApp) -> anyhow::Result<()> {
-    // Reset next level id.
-    level::NEXT_LEVEL_ID.store(0, std::sync::atomic::Ordering::SeqCst);
-    
     bevy_app
-        .init_resource::<SharedBlockQuadStore>()
-        .init_resource::<SharedBlockModelLookup>()
-        .init_resource::<LevelEntityLookup>()
         .sub_app_mut(RenderAppLabel)
             .init_resource::<ChunkIndexBuffer>()
             .init_resource::<ChunkBindGroupLayouts>()
-            .init_resource::<BlockQuadBindGroup>()
-            .init_resource::<BlockTextureLookup>()
-            .init_resource::<BlockTextureBindGroup>()
-            .init_resource::<LevelEntityLookup>()
-            .add_systems(InitializeAssets, (
-                read_mod_block_textures.in_set(ReloadBlockAssets::ReadTextures),
-                read_block_models.in_set(ReloadBlockAssets::ReadModels).after(ReloadBlockAssets::ReadTextures),
-                ChunkRenderPipelines::init.after(ReloadBlockAssets::ReadTextures),
-            ))
+            .add_systems(InitializeAssets, ChunkRenderPipelines::init.after(ReloadBlockAssets::ReadTextures))
             .add_systems(ReloadAssets, (
-                read_mod_block_textures.in_set(ReloadBlockAssets::ReadTextures),
-                read_block_models.in_set(ReloadBlockAssets::ReadModels).after(ReloadBlockAssets::ReadTextures),
                 ChunkRenderPipelines::reinit
                     .after(ReloadBlockAssets::ReadTextures)
                     .run_if(BlockTextureBindGroup::layout_changed.or_else(MainSurfaceConfiguration::format_changed)),
@@ -77,7 +65,6 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
             .add_systems(Render, (
                 // TODO: put these into their own system sets
                 (
-                    recreate_level_depth_textures.run_if(MainSurfaceConfiguration::dimensions_changed),
                     update_chunk_bind_groups,
                     (
                         ChunkGridDisplay::init
@@ -94,18 +81,14 @@ pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app:
                 ).chain().in_set(RenderSystems::Draw),
             ))
             .add_systems(Extract, (
-                replicate_level_ids.after(SyncEntityCounterpartsSystem),
-                replicate_level_owned.after(SyncEntityCounterpartsSystem),
-                (
                     replicate_chunk_meshing_components.after(SyncEntityCounterpartsSystem),
                     // TODO: this should have a set.
                     // TODO: this should be after the above, rather than being chained here.
                     extract_finished_chunk_meshes,
-                ).chain(),
-            ));
+            ).chain());
 
     // Debug code, will remove later
-    println!("Debug code loaded from crate::core_mods::chunks::on_load");
+    println!("Debug code loaded from crate::core_mods::chunk::on_load");
     // bevy_app.sub_app_mut(RenderAppLabel).init_resource::<ChunkGridDisplayEnabled>();
     bevy_app.add_systems(ModLoadingCompleted, |world: &mut World| {
         let level_id = LevelId::new();

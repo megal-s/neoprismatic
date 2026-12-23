@@ -1,12 +1,46 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bevy_ecs::{component::Component, entity::Entity, lifecycle::HookContext, query::Added, resource::Resource, system::{Commands, Res}, world::DeferredWorld};
+use bevy_app::App as BevyApp;
+use bevy_ecs::{component::Component, entity::Entity, lifecycle::HookContext, query::Added, resource::Resource, schedule::IntoScheduleConfigs, system::{Commands, Res}, world::DeferredWorld};
 use hashbrown::HashMap;
 use neoprismatic_proc_macro::Deref;
 
-use crate::{backend::ecs::{entity::{RenderWorldCounterpart, RenderWorldReplicated}, render::{MainDevice, MainSurfaceConfiguration}}, core_mods::chunks::level::render::LevelDepthTexture, replicate_components};
+use crate::{backend::{ecs::{entity::{RenderWorldCounterpart, RenderWorldReplicated, SyncEntityCounterpartsSystem}, extract::Extract, render::{MainDevice, MainSurfaceConfiguration, Render, RenderAppLabel, RenderSystems}}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::HardcodedModEntry}}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_LEVEL, SOURCE, level::render::{LevelDepthTexture, recreate_level_depth_textures}}, replicate_components};
 
 pub mod render;
+
+pub const CORE_LEVEL_DETAILS: HardcodedModEntry = HardcodedModEntry {
+    mod_id: IdStr::try_new_const(MOD_ID_LEVEL).unwrap(),
+    source_id: SOURCE,
+    mod_version: SemVer::V1,
+    api_version: CURRENT_API_VER,
+    license: LICENSE,
+    name: "Prismatic Core: Level",
+    author: AUTHORS,
+    credit: CREDIT,
+    description: Some("Adds levels to the game, which act like dimensions/sub-worlds."),
+    icon: ICON,
+    dependencies: &[],
+    location: MOD_ID_LEVEL,
+};
+
+pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app: &mut BevyApp) -> anyhow::Result<()> {
+    // Reset next level id.
+    NEXT_LEVEL_ID.store(0, Ordering::SeqCst);
+    
+    bevy_app
+        .init_resource::<LevelEntityLookup>()
+        .sub_app_mut(RenderAppLabel)
+            .init_resource::<LevelEntityLookup>()
+            // TODO: put this into a set.
+            .add_systems(Render, recreate_level_depth_textures.run_if(MainSurfaceConfiguration::dimensions_changed).in_set(RenderSystems::Prepare))
+            .add_systems(Extract, (
+                replicate_level_ids.after(SyncEntityCounterpartsSystem),
+                replicate_level_owned.after(SyncEntityCounterpartsSystem),
+            ));
+    
+    Ok(())
+}
 
 /// Next level id.
 pub(crate) static NEXT_LEVEL_ID: AtomicU64 = AtomicU64::new(0);

@@ -41,12 +41,22 @@ All entries within this file must be valid mods found within the mods folder (al
 > ```toml
 > # Any number of [[mods]] entries may be present, as long as they point to valid mods within the game's mods folder.
 > [[mods]]
+> mod_id = "prismatic_block"
+> source_id = "dev.megal"
+> mod_version = "1.0.0"
+>
+> [[mods]]
 > mod_id = "prismatic_camera"
 > source_id = "dev.megal"
 > mod_version = "1.0.0"
-> 
+>
 > [[mods]]
-> mod_id = "prismatic_chunks"
+> mod_id = "prismatic_chunk"
+> source_id = "dev.megal"
+> mod_version = "1.0.0"
+>
+> [[mods]]
+> mod_id = "prismatic_level"
 > source_id = "dev.megal"
 > mod_version = "1.0.0"
 >
@@ -56,9 +66,9 @@ All entries within this file must be valid mods found within the mods folder (al
 > mod_version = "1.0.0"
 > ```
 
-> **Example mod entry** *(found at mods/prismatic_core_chunks/details.toml)*
+> **Example mod entry** *(found at mods/prismatic_core_chunk/details.toml)*
 > ```toml
-> mod_id = "prismatic_core_chunks"
+> mod_id = "prismatic_core_chunk"
 > source_id = "dev.megal"
 > 
 > mod_version = "1.0.0"
@@ -66,16 +76,16 @@ All entries within this file must be valid mods found within the mods folder (al
 > 
 > license = "placeholder/undecided"
 > 
-> name = "Prismatic Core: Chunks"
+> name = "Prismatic Core: Chunk"
 > author = "Megal"
-> description = "Adds chunk block functionality to the game."
+> description = "Adds chunks to the game which act as 32^3 volumes of blocks."
 > 
 > icon = "icon.png"
 > 
 > [[dependencies]]
-> # Since `required` is true we MUST include prismatic_core_camera within our enabled.toml. 
+> # Since `required` is true we MUST include prismatic_core_block within our enabled.toml. 
 > required = true
-> mod_id = "prismatic_core_camera"
+> mod_id = "prismatic_core_block"
 > source_id = "dev.megal"
 > # The enabled mod version does not have to match this value exactly, specifically it must:
 > # 
@@ -83,4 +93,7 @@ All entries within this file must be valid mods found within the mods folder (al
 > #  - A greater **minor** version and any **patch** version.
 > #  - An equal **minor** version with an equal or greater **patch** version.
 > mod_version = "1.0.0"
+>
+> # Additional dependencies may be specified, though we'll omit the rest of the file.
+> [...]
 > ```

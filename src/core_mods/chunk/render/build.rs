@@ -7,7 +7,7 @@ use bitflags::bitflags_match;
 use glam::{U8Vec2, U8Vec3, USizeVec3, UVec3};
 use hashbrown::{HashMap, HashSet, hash_map::Entry, hash_set::Drain};
 
-use crate::{axis::{IAxis, IAxisFlags, UAxis, UAxisFlags}, backend::ecs::{entity::{RenderWorldCounterpart, RenderWorldReplicated}, render::MainDevice}, core_mods::chunks::{ChunkContents, LENGTH, LENGTH_SQ, PADDED_LENGTH, block::render::{BlockModelLayer, BlockModelLayerFlags, BlockModelLookup, BlockModelPartTextureDetails, BlockRenderData, SharedBlockModelLookup, SharedBlockQuadStore}, position::{ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkDrawData, GpuChunkQuad, LastFrameChunkMeshes}}, replicate_components};
+use crate::{axis::{IAxis, IAxisFlags, UAxis, UAxisFlags}, backend::ecs::{entity::{RenderWorldCounterpart, RenderWorldReplicated}, render::MainDevice}, core_mods::{block::render::{BlockModelLayer, BlockModelLayerFlags, BlockModelLookup, BlockModelPartTextureDetails, BlockRenderData, SharedBlockModelLookup, SharedBlockQuadStore}, chunk::{ChunkContents, LENGTH, LENGTH_SQ, PADDED_LENGTH, position::{ChunkBlockIndex, ChunkPosition, ContainedBlockPosition}, render::{ChunkBindGroupLayouts, ChunkDrawData, GpuChunkQuad, LastFrameChunkMeshes}}}, replicate_components};
 
 #[derive(Component, Debug)]
 #[require(RenderWorldReplicated)]

@@ -7,7 +7,7 @@ use hashbrown::{HashMap, hash_map::Entry};
 use image::{DynamicImage, ImageResult, imageops::FilterType};
 use neoprismatic_proc_macro::Deref;
 
-use crate::{axis::{AxisRotation, IAxis, IAxisFlags, UAxisFlags}, backend::{ecs::render::{MainDevice, MainQueue}, identifier::{IdString, NamespacedString, NamespacedStringRef}, modloader::{ecs::SharedLoadedModEntries, entry::ModEntry}, settings::SettingsAccess}, core_mods::{MOD_ID_CHUNKS, chunks}, eq_float::EqFloat};
+use crate::{axis::{AxisRotation, IAxis, IAxisFlags, UAxisFlags}, backend::{ecs::render::{MainDevice, MainQueue}, identifier::{IdString, NamespacedString, NamespacedStringRef}, modloader::{ecs::SharedLoadedModEntries, entry::ModEntry}, settings::SettingsAccess}, core_mods::MOD_ID_BLOCK, eq_float::EqFloat};
 
 /// Builds block assets.
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -58,7 +58,7 @@ impl BlockModelLookup {
     /// Path tied to the generic/fallback block model.
     /// 
     /// Consider instead using [`BlockModelLookup::get_generic`].
-    pub const GENERIC_PATH: NamespacedStringRef<'static> = NamespacedStringRef::try_new_const(chunks::MOD_ID_CHUNKS, "generic").unwrap();
+    pub const GENERIC_PATH: NamespacedStringRef<'static> = NamespacedStringRef::try_new_const(MOD_ID_BLOCK, "generic").unwrap();
     /// Index tied to the generic/fallback block model.
     /// 
     /// Consider instead using [`BlockModelLookup::get_generic`].
@@ -430,7 +430,7 @@ impl BlockTextureLookup {
     /// Path tied to texture used as a fallback in the case a texture isn't found.
     /// 
     /// Consider using [`BlockTextureBindGroup::GENERIC_INDEX`] instead.
-    pub const GENERIC_PATH: NamespacedStringRef<'static> = NamespacedStringRef::try_new_const(MOD_ID_CHUNKS, "generic").unwrap();
+    pub const GENERIC_PATH: NamespacedStringRef<'static> = NamespacedStringRef::try_new_const(MOD_ID_BLOCK, "generic").unwrap();
 }
 
 impl Default for BlockTextureLookup {

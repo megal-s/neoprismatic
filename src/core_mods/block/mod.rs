@@ -1,11 +1,47 @@
 use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 
-use bevy_ecs::{component::Component, entity::Entity};
+use bevy_app::App as BevyApp;
+use bevy_ecs::{component::Component, entity::Entity, schedule::IntoScheduleConfigs};
 use neoprismatic_proc_macro::{Deref, DerefMut};
 
-use crate::{backend::identifier::NamespacedString, core_mods::chunks::block::render::BlockModelLookup};
+use crate::{backend::{ecs::render::{InitializeAssets, ReloadAssets, RenderAppLabel}, identifier::{IdStr, NamespacedString}, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::HardcodedModEntry}}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_BLOCK, SOURCE, block::render::{BlockModelLookup, BlockQuadBindGroup, BlockTextureBindGroup, BlockTextureLookup, ReloadBlockAssets, SharedBlockModelLookup, SharedBlockQuadStore, read_block_models, read_mod_block_textures}}};
 
 pub mod render;
+
+pub const CORE_BLOCK_DETAILS: HardcodedModEntry = HardcodedModEntry {
+    mod_id: IdStr::try_new_const(MOD_ID_BLOCK).unwrap(),
+    source_id: SOURCE,
+    mod_version: SemVer::V1,
+    api_version: CURRENT_API_VER,
+    license: LICENSE,
+    name: "Prismatic Core: Block",
+    author: AUTHORS,
+    credit: CREDIT,
+    description: Some("Adds block functionality to the game."),
+    icon: ICON,
+    dependencies: &[],
+    location: MOD_ID_BLOCK,
+};
+
+pub fn on_load(_context: &ModLoaderContext, _loading_mod: &LoadingMod, bevy_app: &mut BevyApp) -> anyhow::Result<()> {
+    bevy_app
+        .init_resource::<SharedBlockQuadStore>()
+        .init_resource::<SharedBlockModelLookup>()
+        .sub_app_mut(RenderAppLabel)
+            .init_resource::<BlockQuadBindGroup>()
+            .init_resource::<BlockTextureLookup>()
+            .init_resource::<BlockTextureBindGroup>()
+            .add_systems(InitializeAssets, (
+                read_mod_block_textures.in_set(ReloadBlockAssets::ReadTextures),
+                read_block_models.in_set(ReloadBlockAssets::ReadModels).after(ReloadBlockAssets::ReadTextures),
+            ))
+            .add_systems(ReloadAssets, (
+                read_mod_block_textures.in_set(ReloadBlockAssets::ReadTextures),
+                read_block_models.in_set(ReloadBlockAssets::ReadModels).after(ReloadBlockAssets::ReadTextures),
+            ));
+    
+    Ok(())
+}
 
 /// Wrapper type used to indicate an entity is used as a specific block's state.
 /// 

@@ -3,7 +3,7 @@ use std::{fmt, ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Sub, SubAss
 use glam::{IVec3, UVec3, Vec3, Vec3A};
 use neoprismatic_proc_macro::{Deref, DerefMut};
 
-use crate::{core_mods::chunks::{LENGTH, LENGTH_CU, LENGTH_SQ}, num_traits::{MinMax, NegOne, One, Zero}};
+use crate::{core_mods::chunk::{LENGTH, LENGTH_CU, LENGTH_SQ}, num_traits::{MinMax, NegOne, One, Zero}};
 
 macro_rules! pos_math {
     ($target:ty) => {

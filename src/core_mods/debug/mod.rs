@@ -8,16 +8,20 @@ use winit::keyboard::KeyCode;
 
 use crate::{backend::{ecs::input::{ButtonInput, CursorInput}, identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::HardcodedModEntry}, transform::Transform}, core_mods::{AUTHORS, CREDIT, CURRENT_API_VER, ICON, LICENSE, MOD_ID_DEBUG, SOURCE}};
 
-pub const CORE_DEBUG_DETAILS: HardcodedModEntry = HardcodedModEntry {
+pub const DEBUG_DETAILS: HardcodedModEntry = HardcodedModEntry {
     mod_id: IdStr::try_new_const(MOD_ID_DEBUG).unwrap(),
     source_id: SOURCE,
     mod_version: SemVer::V1,
     api_version: CURRENT_API_VER,
     license: LICENSE,
-    name: "Prismatic Core: Debug",
+    name: "Debug",
     author: AUTHORS,
     credit: CREDIT,
-    description: Some("Adds debugging utilities to the game.\n\nThis mod is intended for debugging only and generally should be in the release version of any modpack."),
+    description: Some("\
+        Adds debugging utilities to the game.\n\
+        \n\
+        This mod is intended to provide some debugging tools and act as a flag for other mods to enable debugging features, as such it generally should be in the release version of any modpack.\
+    "),
     icon: ICON,
     dependencies: &[],
     location: MOD_ID_DEBUG,

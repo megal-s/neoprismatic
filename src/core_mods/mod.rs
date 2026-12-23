@@ -1,10 +1,12 @@
-use crate::{backend::{identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::{HardcodedModEntry, HardcodedModLookupKey}}}, core_mods::{camera::CORE_CAMERA_DETAILS, chunks::CORE_CHUNKS_DETAILS, debug::CORE_DEBUG_DETAILS, player::CORE_PLAYER_DETAILS}};
+use crate::{backend::{identifier::IdStr, modloader::{LoadingMod, ModLoaderContext, SemVer, entry::{HardcodedModEntry, HardcodedModLookupKey}}}, core_mods::{block::CORE_BLOCK_DETAILS, camera::CORE_CAMERA_DETAILS, chunk::CORE_CHUNK_DETAILS, debug::DEBUG_DETAILS, level::CORE_LEVEL_DETAILS, player::CORE_PLAYER_DETAILS}};
 
 use bevy_app::App as BevyApp;
 
+pub mod block;
 pub mod camera;
-pub mod chunks;
+pub mod chunk;
 pub mod debug;
+pub mod level;
 pub mod player;
 
 /// Current version of the modding api.
@@ -23,35 +25,46 @@ pub const ICON: Option<&'static str> = Some("icon.png");
 
 pub const MOD_ID_CORE: &str = "prismatic_core";
 
+pub const MOD_ID_BLOCK: &str = "prismatic_core_block";
 pub const MOD_ID_CAMERA: &str = "prismatic_core_camera";
-pub const MOD_ID_CHUNKS: &str = "prismatic_core_chunks";
+pub const MOD_ID_CHUNK: &str = "prismatic_core_chunk";
+pub const MOD_ID_LEVEL: &str = "prismatic_core_level";
 pub const MOD_ID_PLAYER: &str = "prismatic_core_player";
 
-pub const MOD_ID_DEBUG: &str = "prismatic_core_debug";
+pub const MOD_ID_DEBUG: &str = "debug";
 
 /// All hardcoded mods.
-pub const HARDCODED_MODS: [HardcodedModEntry<'static>; 5] = [
+pub const HARDCODED_MODS: [HardcodedModEntry<'static>; 7] = [
     CORE_DETAILS,
+
+    CORE_BLOCK_DETAILS,
     CORE_CAMERA_DETAILS,
-    CORE_CHUNKS_DETAILS,
+    CORE_CHUNK_DETAILS,
+    CORE_LEVEL_DETAILS,
     CORE_PLAYER_DETAILS,
 
-    CORE_DEBUG_DETAILS,
+    DEBUG_DETAILS,
 ];
 
 /// Default "vanilla" experience.
-pub const VANILLA_MODS: [HardcodedModLookupKey<'static>; 4] = [
+pub const VANILLA_MODS: [HardcodedModLookupKey<'static>; 6] = [
     CORE_DETAILS.as_hardcoded_lookup_key(),
+
+    CORE_BLOCK_DETAILS.as_hardcoded_lookup_key(),
     CORE_CAMERA_DETAILS.as_hardcoded_lookup_key(),
-    CORE_CHUNKS_DETAILS.as_hardcoded_lookup_key(),
+    CORE_CHUNK_DETAILS.as_hardcoded_lookup_key(),
+    CORE_LEVEL_DETAILS.as_hardcoded_lookup_key(),
     CORE_PLAYER_DETAILS.as_hardcoded_lookup_key(),
 ];
 
 /// Bare minimum mods to still have a playable experience.
-pub const MINIMAL_MODS: [HardcodedModLookupKey<'static>; 4] = [
+pub const MINIMAL_MODS: [HardcodedModLookupKey<'static>; 6] = [
     CORE_DETAILS.as_hardcoded_lookup_key(),
+
+    CORE_BLOCK_DETAILS.as_hardcoded_lookup_key(),
     CORE_CAMERA_DETAILS.as_hardcoded_lookup_key(),
-    CORE_CHUNKS_DETAILS.as_hardcoded_lookup_key(),
+    CORE_CHUNK_DETAILS.as_hardcoded_lookup_key(),
+    CORE_LEVEL_DETAILS.as_hardcoded_lookup_key(),
     CORE_PLAYER_DETAILS.as_hardcoded_lookup_key(),
 ];
 
@@ -70,7 +83,7 @@ pub const CORE_DETAILS: HardcodedModEntry = HardcodedModEntry {
     // Do not include debug mod.
     dependencies: &[
         CORE_CAMERA_DETAILS.as_hardcoded_dependency(true),
-        CORE_CHUNKS_DETAILS.as_hardcoded_dependency(true),
+        CORE_CHUNK_DETAILS.as_hardcoded_dependency(true),
         CORE_PLAYER_DETAILS.as_hardcoded_dependency(true),
     ],
     location: MOD_ID_CORE,
@@ -96,8 +109,12 @@ pub fn on_load_early(_context: &ModLoaderContext, loading_mod: &LoadingMod, _bev
 /// Called when this mod is loaded.
 pub fn on_load(context: &ModLoaderContext, loading_mod: &LoadingMod, bevy_app: &mut BevyApp) -> anyhow::Result<()> {
     match loading_mod.entry.lookup_key().mod_id.as_str() {
+        MOD_ID_BLOCK => block::on_load(context, loading_mod, bevy_app),
         MOD_ID_CAMERA => camera::on_load(context, loading_mod, bevy_app),
-        MOD_ID_CHUNKS => chunks::on_load(context, loading_mod, bevy_app),
+        MOD_ID_CHUNK => chunk::on_load(context, loading_mod, bevy_app),
+        MOD_ID_LEVEL => level::on_load(context, loading_mod, bevy_app),
+        MOD_ID_PLAYER => player::on_load(context, loading_mod, bevy_app),
+
         MOD_ID_DEBUG => debug::on_load(context, loading_mod, bevy_app),
         _ => Ok(())
     }
