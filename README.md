@@ -78,7 +78,11 @@ All entries within this file must be valid mods found within the mods folder (al
 > 
 > name = "Prismatic Core: Chunk"
 > author = "Megal"
-> description = "Adds chunks to the game which act as 32^3 volumes of blocks."
+> # Weird formatting here is a toml multi-line string, this does not need to be split across lines.
+> description = """
+> Adds chunks to the game.
+> 
+> Chunks are 32^3 volumes of blocks that can be generated, saved, and loaded independently from one another"""
 > 
 > icon = "icon.png"
 > 

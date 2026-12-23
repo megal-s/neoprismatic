@@ -20,7 +20,11 @@ pub const CORE_CHUNK_DETAILS: HardcodedModEntry = HardcodedModEntry {
     name: "Prismatic Core: Chunk",
     author: AUTHORS,
     credit: CREDIT,
-    description: Some("Adds chunk functionality to the game."),
+    description: Some("\
+        Adds chunks to the game.\n\
+        \n\
+        Chunks are 32^3 volumes of blocks that can be generated, saved, and loaded independently from one another\
+    "),
     icon: ICON,
     dependencies: &[
         // Required because well, we need blocks for our chunks.
