@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bevy_ecs::{component::Component, entity::Entity, lifecycle::HookContext, query::Added, resource::Resource, system::{Commands, Res}, world::DeferredWorld};
 use hashbrown::HashMap;
@@ -9,16 +9,16 @@ use crate::{backend::ecs::{entity::{RenderWorldCounterpart, RenderWorldReplicate
 pub mod render;
 
 /// Next level id.
-pub(crate) static NEXT_LEVEL_ID: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static NEXT_LEVEL_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Lookup used to get id's associated with a given entity.
 /// 
 /// The entities stored within this resource are those from the world it was accessed from.
 #[derive(Resource, Default, Debug)]
-pub struct LevelEntityLookup(HashMap<usize, Entity>);
+pub struct LevelEntityLookup(HashMap<u64, Entity>);
 
 impl LevelEntityLookup {
-    pub fn get(&self) -> &HashMap<usize, Entity> {
+    pub fn get(&self) -> &HashMap<u64, Entity> {
         &self.0
     }
 
@@ -33,7 +33,7 @@ impl LevelEntityLookup {
 #[derive(Component, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Deref)]
 #[require(RenderWorldReplicated)]
 #[component(immutable, on_insert, on_discard)]
-pub struct LevelId(usize);
+pub struct LevelId(u64);
 
 impl LevelId {
     /// Creates a new level id.
@@ -42,7 +42,7 @@ impl LevelId {
     }
 
     /// Returns the held id.
-    pub fn get(&self) -> usize {
+    pub fn get(&self) -> u64 {
         self.0
     }
 
@@ -67,8 +67,8 @@ impl LevelId {
 impl Default for LevelId {
     fn default() -> Self {
         let next = NEXT_LEVEL_ID.fetch_add(1, Ordering::SeqCst);
-        if next == usize::MAX {
-            panic!("Reached maximum number of levels possible {}", usize::MAX);
+        if next == u64::MAX {
+            panic!("Reached maximum number of levels possible {}", u64::MAX);
         }
         Self(next)
     }
@@ -102,7 +102,7 @@ replicate_components! {
 /// 
 /// If the entity with this has [`RenderWorldReplicated`], a copy of this value will be replicated to the render world.
 #[derive(Component, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Deref)]
-pub struct LevelOwned(pub usize);
+pub struct LevelOwned(pub u64);
 
 impl From<LevelId> for LevelOwned {
     fn from(value: LevelId) -> Self {
